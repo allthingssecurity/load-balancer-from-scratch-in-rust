@@ -1,0 +1,108 @@
+//! Layer 4: bytes come in, bytes go out, and nobody looks at them.
+use crate::desk::{Work, serve};
+use crate::line::{Line, dial};
+use crate::poll::{Event, Poller};
+use crate::slots::Slots;
+use std::io::Result;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+
+pub struct Pair {
+    pub visitor: Line,
+    pub doctor: Line,
+}
+
+#[derive(PartialEq, Debug)]
+pub enum Went {
+    /// Nothing more can be done until something happens.
+    Wait,
+    /// There would be more to do, but others are waiting too.
+    More,
+    Over,
+}
+
+/// Moves on what can be moved from one line to the other.
+pub fn pour(from: &mut Line, to: &mut Line) -> Result<bool> {
+    let mut moved = from.fill()?;
+    if to.output.is_empty() && !from.input.is_empty() {
+        std::mem::swap(&mut from.input, &mut to.output);
+        moved = true;
+    }
+    moved |= to.flush()?;
+    let all_gone = from.input.is_empty() && to.output.is_empty();
+    if from.ended && all_gone && to.can_write && !to.closed {
+        to.close();
+        moved = true;
+    }
+    Ok(moved)
+}
+
+/// Both directions, as far as they go, but not for ever.
+pub fn both(a: &mut Line, b: &mut Line) -> Result<Went> {
+    for _ in 0..16 {
+        let there = pour(a, b)?;
+        let back = pour(b, a)?;
+        if a.closed && b.closed {
+            return Ok(Went::Over);
+        }
+        if !there && !back {
+            return Ok(Went::Wait);
+        }
+    }
+    Ok(Went::More)
+}
+
+struct Four<'a> {
+    p: &'a Poller,
+    pairs: Slots<Pair>,
+    doctor: SocketAddr,
+}
+
+pub fn run(door: &TcpListener, doctor: SocketAddr) -> Result<()> {
+    let p = Poller::new()?;
+    serve(
+        door,
+        &p,
+        Four {
+            p: &p,
+            pairs: Slots::new(),
+            doctor,
+        },
+    )
+}
+
+impl Work for Four<'_> {
+    fn come(&mut self, visitor: TcpStream, _: SocketAddr) -> Result<()> {
+        let doctor = dial(self.doctor)?;
+        let pair = Pair {
+            visitor: Line::new(visitor),
+            doctor: Line::new(doctor),
+        };
+        let n = self.pairs.put(pair);
+        let pair = self.pairs.get(n).unwrap();
+        self.p.watch(&pair.visitor.sock, n * 2)?;
+        self.p.watch(&pair.doctor.sock, n * 2 + 1)
+    }
+
+    fn hear(&mut self, e: Event) -> bool {
+        let n = e.token / 2;
+        let Some(pair) = self.pairs.get(n) else {
+            return false;
+        };
+        let of_doctor = e.token % 2 == 1;
+        let line = if of_doctor {
+            &mut pair.doctor
+        } else {
+            &mut pair.visitor
+        };
+        line.can_read |= e.read;
+        line.can_write |= e.write;
+        match both(&mut pair.visitor, &mut pair.doctor) {
+            Ok(Went::Wait) => false,
+            Ok(Went::More) => true,
+            Ok(Went::Over) | Err(_) => {
+                self.pairs.take(n);
+                false
+            }
+        }
+    }
+}

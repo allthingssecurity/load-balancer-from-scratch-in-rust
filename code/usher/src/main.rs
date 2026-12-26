@@ -1,13 +1,19 @@
 //! usher: a load balancer in small steps.
+mod desk;
 mod dice;
 mod doctor;
+mod four;
+mod line;
 mod pass;
+mod poll;
 mod queue;
+mod slots;
 mod try_out;
 
 fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = words.iter().map(|w| w.as_str()).collect();
+    try_out::many_lines();
     if let Err(e) = run(&words) {
         eprintln!("{e}");
         std::process::exit(1);
@@ -38,6 +44,9 @@ fn run(words: &[&str]) -> std::io::Result<()> {
             }
         }
         ["try-pass"] => try_out::try_pass()?,
+        ["crowd", n] => try_out::crowd(port(n)? as usize, false)?,
+        ["crowd", n, "threads"] => try_out::crowd(port(n)? as usize, true)?,
+        ["slow"] => try_out::slow()?,
         _ => println!("usher {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
