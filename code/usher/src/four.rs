@@ -14,7 +14,9 @@ pub struct Pair {
     pub visitor: Line,
     pub doctor: Line,
     /// Which doctor it is. When this goes, that one is less busy.
-    _seat: Seat,
+    pub seat: Option<Seat>,
+    /// Somebody has answered at the other end.
+    pub reached: bool,
 }
 
 #[derive(PartialEq, Debug)]
@@ -75,15 +77,46 @@ pub fn run(door: &TcpListener, s: Arc<Settings>, n: u64) -> Result<()> {
     serve(door, &p, four)
 }
 
+impl Four<'_> {
+    /// Nobody answered there. Nothing has been sent yet, so we may ask
+    /// somebody else. False: there is nobody.
+    fn another(&mut self, n: usize) -> bool {
+        let Some(pair) = self.pairs.get(n) else {
+            return false;
+        };
+        let Some(seat) = pair.seat.take() else {
+            return false;
+        };
+        if self.s.careless {
+            return false;
+        }
+        seat.no_answer();
+        let next = self.s.team().choose(&mut self.dice, Some(seat.who));
+        let Some(next) = next else { return false };
+        let Ok(sock) = dial(next.card().addr) else {
+            return false;
+        };
+        if self.p.watch(&sock, n * 2 + 1).is_err() {
+            return false;
+        }
+        let output = std::mem::take(&mut pair.doctor.output);
+        pair.doctor = Line::new(sock);
+        pair.doctor.output = output;
+        pair.seat = Some(next);
+        true
+    }
+}
+
 impl Work for Four<'_> {
     fn come(&mut self, visitor: TcpStream, _: SocketAddr) -> Result<()> {
-        let Some(seat) = self.s.team().choose(&mut self.dice) else {
+        let Some(seat) = self.s.team().choose(&mut self.dice, None) else {
             return Ok(()); // nobody is there, and the visitor has to go
         };
         let pair = Pair {
             visitor: Line::new(visitor),
             doctor: Line::new(dial(seat.card().addr)?),
-            _seat: seat,
+            seat: Some(seat),
+            reached: false,
         };
         let n = self.pairs.put(pair);
         let pair = self.pairs.get(n).unwrap();
@@ -104,6 +137,22 @@ impl Work for Four<'_> {
         };
         line.can_read |= e.read;
         line.can_write |= e.write;
+        if !pair.reached {
+            if !of_doctor {
+                return false; // we don't know yet if the doctor is there
+            }
+            let sock = &pair.doctor.sock;
+            pair.reached = sock.peer_addr().is_ok();
+            if !pair.reached {
+                if let Ok(None) = sock.take_error() {
+                    return false; // it is still ringing
+                }
+                if !self.another(n) {
+                    self.pairs.take(n);
+                }
+                return false;
+            }
+        }
         match both(&mut pair.visitor, &mut pair.doctor) {
             Ok(Went::Wait) => false,
             Ok(Went::More) => true,

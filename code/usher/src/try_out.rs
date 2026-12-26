@@ -10,6 +10,7 @@ use crate::poll::{Event, Poller};
 use crate::settings::Settings;
 use crate::slots::Slots;
 use crate::team::{Card, Team, Way};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Result, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant};
 pub fn visit(to: SocketAddr, words: &[&str]) -> Result<Vec<String>> {
     let mut line = TcpStream::connect(to)?;
     line.set_nodelay(true)?;
+    line.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut from = BufReader::new(line.try_clone()?);
     let mut answers = vec![];
     for word in words {
@@ -205,8 +207,11 @@ pub fn slow() -> Result<()> {
 }
 
 /// Settings for one doctor.
+/// Nobody knocks, as that would disturb the scene.
 fn alone(doctor: SocketAddr) -> Settings {
-    team_of(&[doctor], Way::Turns)
+    let mut s = team_of(&[doctor], Way::Turns);
+    s.careless = true;
+    s
 }
 
 /// Settings with one team of these doctors.
@@ -223,7 +228,7 @@ pub fn turns(weights: &[usize]) {
     let mut dice = Dice::new(1);
     let mut order = String::new();
     for _ in 0..2 * weights.iter().sum::<usize>() {
-        let seat = team.choose(&mut dice).unwrap();
+        let seat = team.choose(&mut dice, None).unwrap();
         order += &format!("{} ", (b'a' + seat.who as u8) as char);
     }
     println!("{}", order.trim_end());
@@ -289,6 +294,47 @@ pub fn share(way: &str) -> Result<()> {
     Ok(())
 }
 
+/// Chapter 5: b falls ill in the middle and comes back later.
+pub fn ill(careless: bool) -> Result<()> {
+    let a = Doctor::start(0, "a", 2)?;
+    let b = Doctor::start(0, "b", 2)?;
+    let c = Doctor::start(0, "c", 2)?;
+    let mut settings = team_of(&[a.addr, b.addr, c.addr], Way::Turns);
+    settings.careless = careless;
+    let (desk, _) = desk::open(settings)?;
+    let count = Mutex::new([const { BTreeMap::<String, u32>::new() }; 3]);
+    let start = Instant::now();
+    let part = || (start.elapsed().as_secs_f64() / 1.5) as usize;
+    thread::scope(|s| {
+        for _ in 0..10 {
+            s.spawn(|| {
+                while part() < 3 {
+                    let now = part().min(2);
+                    let what = match visit(desk, &["hello"]) {
+                        Ok(answers) => answers[0][..1].to_string(),
+                        Err(_) => "no answer".to_string(),
+                    };
+                    *count.lock().unwrap()[now].entry(what).or_default() += 1;
+                    thread::sleep(Duration::from_millis(5));
+                }
+            });
+        }
+        s.spawn(|| {
+            thread::sleep(Duration::from_millis(1500));
+            b.fall_ill();
+            thread::sleep(Duration::from_millis(1500));
+            let _ = Doctor::start(b.addr.port(), "b", 2);
+        });
+    });
+    let when = ["all are well", "b is ill", "b is back"];
+    for (when, count) in when.iter().zip(count.into_inner().unwrap()) {
+        let parts: Vec<_> =
+            count.iter().map(|(who, n)| format!("{who} {n}")).collect();
+        println!("{when:<13} {}", parts.join(", "));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,7 +362,7 @@ mod tests {
         let cards = [3, 1, 1].map(|w| Arc::new(Card::new(nowhere, w)));
         let team = Arc::new(Team::new("t", Way::Turns, cards.to_vec()));
         for _ in 0..50 {
-            team.choose(&mut Dice::new(1)).unwrap();
+            team.choose(&mut Dice::new(1), None).unwrap();
         }
         let seen = cards.map(|c| c.seen.load(Relaxed));
         assert_eq!(seen, [30, 10, 10]);
@@ -334,5 +380,34 @@ mod tests {
         thread::sleep(Duration::from_millis(100));
         assert_eq!(card.seen.load(Relaxed), 20);
         assert_eq!(card.busy.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn nobody_notices_when_one_is_missing() {
+        let a = Doctor::start(0, "a", 0).unwrap();
+        let b = Doctor::start(0, "b", 0).unwrap();
+        b.fall_ill();
+        let settings = team_of(&[a.addr, b.addr], Way::Turns);
+        let (desk, _) = desk::open(settings).unwrap();
+        for _ in 0..20 {
+            assert_eq!(visit(desk, &["hello"]).unwrap(), ["a: hello"]);
+        }
+        let _b = Doctor::start(b.addr.port(), "b", 0).unwrap();
+        thread::sleep(Duration::from_millis(2500));
+        let answers = (0..4).map(|_| visit(desk, &["hello"]).unwrap());
+        assert_eq!(answers.filter(|a| a[0].starts_with('b')).count(), 2);
+    }
+
+    #[test]
+    fn whoever_is_resting_gets_nobody_new() {
+        let a = Doctor::start(0, "a", 0).unwrap();
+        let b = Doctor::start(0, "b", 0).unwrap();
+        let (a, b) = (a.addr, b.addr);
+        let text = format!("team t least\ndoctor {a}\ndoctor {b} resting\n");
+        let settings = Settings::read(&text).unwrap();
+        let (desk, _) = desk::open(settings).unwrap();
+        for _ in 0..10 {
+            assert_eq!(visit(desk, &["hello"]).unwrap(), ["a: hello"]);
+        }
     }
 }

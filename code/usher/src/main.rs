@@ -3,6 +3,7 @@ mod desk;
 mod dice;
 mod doctor;
 mod four;
+mod health;
 mod line;
 mod pass;
 mod poll;
@@ -66,6 +67,8 @@ fn run(words: &[&str]) -> std::io::Result<()> {
         }
         ["choices"] => try_out::choices(),
         ["share", way] => try_out::share(way)?,
+        ["ill"] => try_out::ill(false)?,
+        ["ill", "careless"] => try_out::ill(true)?,
         _ => println!("usher {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())

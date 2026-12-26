@@ -69,6 +69,7 @@ pub fn open(settings: Settings) -> Result<(SocketAddr, Arc<Settings>)> {
     let door = TcpListener::bind(addr)?;
     door.set_nonblocking(true)?;
     let settings = Arc::new(settings);
+    crate::health::start(settings.clone());
     for n in 0..settings.desks {
         let (door, s) = (door.try_clone()?, settings.clone());
         thread::spawn(move || {

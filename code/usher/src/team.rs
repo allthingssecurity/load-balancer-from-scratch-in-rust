@@ -1,8 +1,10 @@
 //! The doctors behind the desk, and the question who gets the next visitor.
 use crate::dice::Dice;
 use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// What we know about one doctor.
 pub struct Card {
@@ -12,6 +14,10 @@ pub struct Card {
     /// How many visitors are there now, and how many there have been.
     pub busy: Arc<AtomicUsize>,
     pub seen: Arc<AtomicUsize>,
+    /// Is anybody there? And are new visitors still welcome?
+    pub well: AtomicBool,
+    pub resting: bool,
+    back_since: Mutex<Option<Instant>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -26,6 +32,8 @@ pub struct Team {
     pub name: String,
     pub way: Way,
     pub cards: Vec<Arc<Card>>,
+    /// So many seconds somebody who comes back is spared.
+    pub gentle: f64,
     points: Mutex<Vec<i64>>,
 }
 
@@ -38,6 +46,11 @@ pub struct Seat {
 impl Seat {
     pub fn card(&self) -> &Arc<Card> {
         &self.team.cards[self.who]
+    }
+
+    /// No answer there. Nobody is sent until somebody is seen there again.
+    pub fn no_answer(&self) {
+        self.card().set_well(false);
     }
 }
 
@@ -54,6 +67,17 @@ impl Card {
             weight,
             busy: Arc::default(),
             seen: Arc::default(),
+            well: true.into(),
+            resting: false,
+            back_since: None.into(),
+        }
+    }
+
+    pub fn set_well(&self, well: bool) {
+        if self.well.swap(well, Relaxed) != well {
+            let word = if well { "is back" } else { "doesn't answer" };
+            eprintln!("{} {word}", self.addr);
+            *self.back_since.lock().unwrap() = well.then(Instant::now);
         }
     }
 }
@@ -65,19 +89,40 @@ impl Team {
             name: name.to_string(),
             way,
             cards,
+            gentle: 0.0,
             points,
         }
     }
 
     /// How large is this one's share of the work? 0: none at all.
     fn share(&self, who: usize) -> usize {
-        self.cards[who].weight * 100
+        let card = &self.cards[who];
+        if card.resting || !card.well.load(Relaxed) {
+            return 0;
+        }
+        let full = card.weight * 100;
+        if self.gentle == 0.0 {
+            return full;
+        }
+        // Whoever has just come back gets a little at first, then more.
+        match *card.back_since.lock().unwrap() {
+            Some(t) if t.elapsed().as_secs_f64() < self.gentle => {
+                let part = t.elapsed().as_secs_f64() / self.gentle;
+                ((full as f64 * part) as usize).max(1)
+            }
+            _ => full,
+        }
     }
 
     /// Chooses one, and counts the visitor.
-    pub fn choose(self: &Arc<Team>, dice: &mut Dice) -> Option<Seat> {
+    pub fn choose(
+        self: &Arc<Team>,
+        dice: &mut Dice,
+        not: Option<usize>,
+    ) -> Option<Seat> {
         let n = self.cards.len();
-        let shares: Vec<usize> = (0..n).map(|i| self.share(i)).collect();
+        let share = |i| if Some(i) == not { 0 } else { self.share(i) };
+        let shares: Vec<usize> = (0..n).map(share).collect();
         let who = self.pick(&shares, dice)?;
         self.cards[who].busy.fetch_add(1, Relaxed);
         self.cards[who].seen.fetch_add(1, Relaxed);

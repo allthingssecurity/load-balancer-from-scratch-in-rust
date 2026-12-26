@@ -59,6 +59,8 @@ pub struct Line {
     /// The other side has said its last word. We have said ours.
     pub ended: bool,
     pub closed: bool,
+    /// At least one byte has left us.
+    pub sent: bool,
 }
 
 impl Line {
@@ -71,6 +73,7 @@ impl Line {
             output: Tray::default(),
             ended: false,
             closed: false,
+            sent: false,
         }
     }
 
@@ -111,6 +114,7 @@ impl Line {
                 }
                 Err(e) => return Err(e),
             }
+            self.sent = true;
             moved = true;
         }
         Ok(moved)

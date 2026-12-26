@@ -7,15 +7,19 @@ pub struct Settings {
     pub door: u16,
     pub desks: usize,
     pub teams: Vec<Arc<Team>>,
+    /// Only for trying out what happens without any care.
+    pub careless: bool,
 }
 
 impl Settings {
     pub fn new(teams: Vec<Arc<Team>>) -> Settings {
+        let careless = false;
         Settings {
             host: [127, 0, 0, 1],
             door: 0,
             desks: 2,
             teams,
+            careless,
         }
     }
 
@@ -26,6 +30,7 @@ impl Settings {
     pub fn read(text: &str) -> Result<Settings, String> {
         let mut s = Settings::new(vec![]);
         let mut teams: Vec<(String, Way, Vec<Arc<Card>>)> = vec![];
+        let mut gentle = 0.0;
         for (n, line) in text.lines().enumerate() {
             let line = line.split('#').next().unwrap();
             let words: Vec<&str> = line.split_whitespace().collect();
@@ -50,21 +55,31 @@ impl Settings {
                 }
                 ["doctor", addr, ref more @ ..] => {
                     let addr = addr.parse().map_err(|_| wrong())?;
-                    let mut weight = 1;
-                    if let ["weight", w] = more {
-                        weight = w.parse().map_err(|_| wrong())?;
-                    } else if !more.is_empty() {
-                        return Err(wrong());
+                    let mut card = Card::new(addr, 1);
+                    let mut more = more.iter();
+                    while let Some(word) = more.next() {
+                        let mut number = || more.next()?.parse::<usize>().ok();
+                        match *word {
+                            "weight" => {
+                                card.weight = number().ok_or_else(wrong)?;
+                            }
+                            "resting" => card.resting = true,
+                            _ => return Err(wrong()),
+                        }
                     }
-                    let card = Card::new(addr, weight);
                     let team = teams.last_mut().ok_or_else(wrong)?;
                     team.2.push(Arc::new(card));
+                }
+                ["gentle", secs] => {
+                    gentle = secs.parse().map_err(|_| wrong())?
                 }
                 _ => return Err(wrong()),
             }
         }
         let team = |(name, way, cards): (String, Way, _)| {
-            Arc::new(Team::new(&name, way, cards))
+            let mut team = Team::new(&name, way, cards);
+            team.gentle = gentle;
+            Arc::new(team)
         };
         s.teams = teams.into_iter().map(team).collect();
         if s.teams.is_empty() || s.teams.iter().any(|t| t.cards.is_empty()) {
