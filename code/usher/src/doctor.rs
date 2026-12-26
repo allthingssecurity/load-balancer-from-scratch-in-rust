@@ -1,4 +1,6 @@
 //! A small server to stand behind our desk. It answers each line it gets.
+//! If the line is the beginning of an HTTP request, it answers in HTTP.
+use crate::http::{self, Body};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Result, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -15,6 +17,8 @@ pub struct Doctor {
     /// How many questions there have been.
     pub seen: AtomicUsize,
     gone: AtomicBool,
+    /// How many lines have been opened to here.
+    pub lines: AtomicUsize,
     /// The lines that are open now, so that we can drop them all at once.
     open: Mutex<HashMap<usize, TcpStream>>,
 }
@@ -29,6 +33,7 @@ impl Doctor {
             millis,
             seen: 0.into(),
             gone: false.into(),
+            lines: 0.into(),
             open: Mutex::default(),
         });
         let me = doctor.clone();
@@ -42,6 +47,7 @@ impl Doctor {
                     continue;
                 };
                 me.open.lock().unwrap().insert(n, copy);
+                me.lines.fetch_add(1, Relaxed);
                 let me = me.clone();
                 thread::spawn(move || {
                     let _ = me.serve(visitor);
@@ -70,6 +76,13 @@ impl Doctor {
         let mut line = String::new();
         while from.read_line(&mut line)? > 0 {
             self.seen.fetch_add(1, Relaxed);
+            if line.ends_with("HTTP/1.1\r\n") {
+                if self.letter(&line, &mut from, &mut to)? {
+                    return Ok(()); // "Connection: close"
+                }
+                line.clear();
+                continue;
+            }
             thread::sleep(Duration::from_millis(self.millis));
             if let Some(n) = line.trim().strip_prefix("send ") {
                 // "send 5000000": that many bytes, for trying large things.
@@ -86,5 +99,65 @@ impl Doctor {
             line.clear();
         }
         Ok(())
+    }
+
+    /// Reads one HTTP request to its end and says what it was. True: that
+    /// was the last one on this line.
+    fn letter(
+        &self,
+        first: &str,
+        from: &mut impl BufRead,
+        to: &mut impl Write,
+    ) -> Result<bool> {
+        let mut bytes = first.as_bytes().to_vec();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            if from.read_until(b'\n', &mut bytes)? == 0 {
+                return Ok(true);
+            }
+        }
+        let bad = |_| std::io::Error::other("not a letter");
+        let head = http::head(&bytes).map_err(bad)?.unwrap();
+        let mut body = head.body().map_err(bad)?.unwrap_or(Body::None);
+        let mut got = 0;
+        loop {
+            let here = if body == Body::None {
+                &[]
+            } else {
+                from.fill_buf()?
+            };
+            let (n, end) = body
+                .pass(here, &mut |part| got += part.len())
+                .map_err(bad)?;
+            from.consume(n);
+            if end {
+                break;
+            }
+            if n == 0 {
+                return Ok(true);
+            }
+        }
+        thread::sleep(Duration::from_millis(self.millis));
+        let path = head.first.split(' ').nth(1).unwrap_or("");
+        let text = match path.strip_prefix("/send/") {
+            Some(n) => "x".repeat(n.parse().unwrap_or(0)),
+            None => {
+                let mut t = format!("{}: {}\n", self.name, head.first);
+                for (name, value) in &head.fields {
+                    t += &format!("{name}: {value}\n");
+                }
+                if got > 0 {
+                    t += &format!("and {got} bytes\n");
+                }
+                t
+            }
+        };
+        let none = head.first.starts_with("HEAD ");
+        let text = if none { "" } else { &text };
+        let size = text.len();
+        to.write_all(
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n{text}")
+                .as_bytes(),
+        )?;
+        Ok(head.says("connection", "close"))
     }
 }

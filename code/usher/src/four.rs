@@ -116,6 +116,7 @@ impl Work for Four<'_> {
         let Some(seat) = team.choose(&mut self.dice, None, key) else {
             return Ok(()); // nobody is there, and the visitor has to go
         };
+        let to = visitor.local_addr()?;
         let pair = Pair {
             visitor: Line::new(visitor),
             doctor: Line::new(dial(seat.card().addr)?),
@@ -125,6 +126,19 @@ impl Work for Four<'_> {
         };
         let n = self.pairs.put(pair);
         let pair = self.pairs.get(n).unwrap();
+        if self.s.announce {
+            // Tells the doctor in one line who is really calling.
+            pair.doctor.output.put(
+                format!(
+                    "PROXY TCP4 {} {} {} {}\r\n",
+                    from.ip(),
+                    to.ip(),
+                    from.port(),
+                    to.port()
+                )
+                .as_bytes(),
+            );
+        }
         self.p.watch(&pair.visitor.sock, n * 2)?;
         self.p.watch(&pair.doctor.sock, n * 2 + 1)
     }

@@ -61,6 +61,11 @@ impl Poller {
         self.tell(libc::EPOLL_CTL_ADD, fd.as_raw_fd(), token, BOTH)
     }
 
+    /// The line is on the board already and only gets a new number.
+    pub fn renumber(&self, fd: &impl AsRawFd, token: usize) -> Result<()> {
+        self.tell(libc::EPOLL_CTL_MOD, fd.as_raw_fd(), token, BOTH)
+    }
+
     /// Tells one of the desks for as long as somebody is at the door.
     pub fn watch_door(&self, fd: &impl AsRawFd, token: usize) -> Result<()> {
         let events = libc::EPOLLIN | libc::EPOLLEXCLUSIVE;
@@ -122,6 +127,11 @@ impl Poller {
         let fd = fd.as_raw_fd();
         self.tell(fd, token, libc::EVFILT_READ, libc::EV_CLEAR)?;
         self.tell(fd, token, libc::EVFILT_WRITE, libc::EV_CLEAR)
+    }
+
+    /// The line is on the board already and only gets a new number.
+    pub fn renumber(&self, fd: &impl AsRawFd, token: usize) -> Result<()> {
+        self.watch(fd, token)
     }
 
     /// Tells us for as long as somebody is at the door.

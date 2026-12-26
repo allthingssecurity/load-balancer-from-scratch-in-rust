@@ -73,7 +73,11 @@ pub fn open(settings: Settings) -> Result<(SocketAddr, Arc<Settings>)> {
     for n in 0..settings.desks {
         let (door, s) = (door.try_clone()?, settings.clone());
         thread::spawn(move || {
-            let end = crate::four::run(&door, s, n as u64);
+            use crate::settings::Layer;
+            let end = match s.layer {
+                Layer::Four => crate::four::run(&door, s, n as u64),
+                Layer::Seven => crate::seven::run(&door, s, n as u64),
+            };
             if let Err(e) = end {
                 eprintln!("a desk had to close: {e}");
                 std::process::exit(1);

@@ -4,11 +4,13 @@ mod dice;
 mod doctor;
 mod four;
 mod health;
+mod http;
 mod line;
 mod pass;
 mod poll;
 mod queue;
 mod settings;
+mod seven;
 mod slots;
 mod team;
 mod try_out;
@@ -70,6 +72,9 @@ fn run(words: &[&str]) -> std::io::Result<()> {
         ["ill"] => try_out::ill(false)?,
         ["ill", "careless"] => try_out::ill(true)?,
         ["moved"] => try_out::moved(),
+        ["letters"] => try_out::letters()?,
+        ["smuggle"] => try_out::smuggle()?,
+        ["drawer"] => try_out::drawer()?,
         _ => println!("usher {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())

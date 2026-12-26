@@ -366,6 +366,110 @@ pub fn moved() {
     println!("places for each doctor: between {few} and {many}");
 }
 
+/// Sends one letter on a line of its own and reads everything that comes.
+/// The letter has to say "Connection: close".
+pub fn post(to: SocketAddr, letter: &str) -> Result<String> {
+    let mut line = TcpStream::connect(to)?;
+    line.set_read_timeout(Some(Duration::from_secs(5)))?;
+    line.write_all(letter.as_bytes())?;
+    let mut all = String::new();
+    line.read_to_string(&mut all)?;
+    Ok(all)
+}
+
+pub fn letter(path: &str, host: &str) -> String {
+    format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+}
+
+/// `text` with the letters a, b, c for the addresses of these doctors.
+fn settings(text: &str, doctors: &[Arc<Doctor>]) -> Result<Settings> {
+    let mut text = text.to_string();
+    for (n, d) in doctors.iter().enumerate() {
+        let name = format!("doctor {}", (b'a' + n as u8) as char);
+        text = text.replace(&name, &format!("doctor {}", d.addr));
+    }
+    Settings::read(&text).map_err(std::io::Error::other)
+}
+
+fn doctors(names: &str, millis: u64) -> Result<Vec<Arc<Doctor>>> {
+    let one = |c: char| Doctor::start(0, &c.to_string(), millis);
+    names.chars().map(one).collect()
+}
+
+/// Chapter 7: which letter goes to whom?
+pub fn letters() -> Result<()> {
+    let text = "layer seven
+        team main turns
+        doctor a
+        doctor b
+        team shop turns
+        doctor c
+        send /shop to shop";
+    let (desk, _) = desk::open(settings(text, &doctors("abc", 0)?)?)?;
+    for path in ["/", "/", "/shop/shoes", "/news"] {
+        let answer = post(desk, &letter(path, "clinic.example"))?;
+        let inside = answer.split_once("\r\n\r\n").map_or("", |x| x.1);
+        println!("{}", inside.trim_end().replace('\n', "\n   "));
+    }
+    Ok(())
+}
+
+/// Chapter 7: letters that two people could read in two ways.
+pub fn smuggle() -> Result<()> {
+    let text = "layer seven\nteam main turns\ndoctor a";
+    let (desk, _) = desk::open(settings(text, &doctors("a", 0)?)?)?;
+    let long = "Content-Length: 5\r\n";
+    let chunks = "Transfer-Encoding: chunked\r\n";
+    let tries = [
+        ("one length", long.to_string()),
+        ("a length and chunks", format!("{long}{chunks}")),
+        ("two lengths", format!("{long}Content-Length: 6\r\n")),
+        ("a gap before the colon", "Content-Length : 5\r\n".into()),
+        (
+            "something like chunks",
+            "Transfer-Encoding: xchunked\r\n".into(),
+        ),
+        ("a length of +5", "Content-Length: +5\r\n".into()),
+    ];
+    for (what, fields) in tries {
+        let text = format!(
+            "POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+             {fields}\r\nhello"
+        );
+        let answer = post(desk, &text)?;
+        println!("{what:<24} {}", answer.lines().next().unwrap_or("nothing"));
+    }
+    Ok(())
+}
+
+/// Chapter 7: how many lines to the doctors do 1,000 letters need?
+pub fn drawer() -> Result<()> {
+    for layer in ["four", "seven"] {
+        let doctors = doctors("ab", 1)?;
+        let text =
+            format!("layer {layer}\nteam main turns\ndoctor a\ndoctor b");
+        let mut settings = settings(&text, &doctors)?;
+        settings.careless = true; // no knocking, it would be counted
+        let (desk, _) = desk::open(settings)?;
+        thread::scope(|s| {
+            for _ in 0..10 {
+                s.spawn(|| {
+                    for _ in 0..100 {
+                        post(desk, &letter("/", "x")).unwrap();
+                    }
+                });
+            }
+        });
+        let sum = |f: fn(&Doctor) -> usize| -> usize {
+            doctors.iter().map(|d| f(d)).sum()
+        };
+        let letters = sum(|d| d.seen.load(Relaxed));
+        let lines = sum(|d| d.lines.load(Relaxed));
+        println!("layer {layer}: {letters} letters, {lines} lines to doctors");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,5 +562,97 @@ mod tests {
         let second = visit(desk, &["hello"]).unwrap();
         assert_ne!(second, first);
         assert_eq!(visit(desk, &["hello"]).unwrap(), second);
+    }
+
+    fn seven(more: &str, all: &[Arc<Doctor>]) -> SocketAddr {
+        let text = format!("layer seven\n{more}\nteam main turns\n");
+        let names = ["doctor a\n", "doctor b\n", "doctor c\n"];
+        let text = text + &names[..all.len()].concat();
+        desk::open(settings(&text, all).unwrap()).unwrap().0
+    }
+
+    #[test]
+    fn letters_and_large_things_pass() {
+        let desk = seven("", &doctors("ab", 0).unwrap());
+        let answer = post(desk, &letter("/send/3000000", "x")).unwrap();
+        assert!(answer.len() > 3_000_000);
+        // A body in chunks, and a second letter right behind it.
+        let first = "POST /one HTTP/1.1\r\nHost: x\r\n\
+            Transfer-Encoding: chunked\r\n\r\n\
+            3;note\r\nabc\r\n2\r\nde\r\n0\r\n\r\n";
+        let answer = post(desk, &format!("{first}{}", letter("/two", "x")));
+        let answer = answer.unwrap();
+        assert!(answer.contains("and 5 bytes"), "{answer}");
+        assert!(answer.contains("GET /two"), "{answer}");
+    }
+
+    #[test]
+    fn what_could_be_read_in_two_ways_is_refused() {
+        let desk = seven("", &doctors("a", 0).unwrap());
+        for fields in [
+            "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n",
+            "Content-Length: 5\r\nContent-Length: 6\r\n",
+            "Content-Length: 5\r\nContent-Length: 5\r\n",
+            "Content-Length : 5\r\n",
+            "Transfer-Encoding: xchunked\r\n",
+            "Content-Length: +5\r\n",
+            "Host: y\r\n",
+        ] {
+            let text = format!("POST / HTTP/1.1\r\nHost: x\r\n{fields}\r\n");
+            let answer = post(desk, &text).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 400"), "{fields} {answer}");
+        }
+        // Nobody can talk us into leaving out the length.
+        let text = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\
+            Connection: close, content-length\r\n\r\nhello";
+        let answer = post(desk, text).unwrap();
+        assert!(answer.contains("and 5 bytes"), "{answer}");
+    }
+
+    #[test]
+    fn a_letter_is_sent_twice_only_if_that_is_safe() {
+        // This one takes every letter and never answers.
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bad = door.local_addr().unwrap();
+        thread::spawn(move || {
+            for mut line in door.incoming().flatten() {
+                thread::spawn(move || line.read(&mut [0; 100]));
+            }
+        });
+        let good = Doctor::start(0, "b", 0).unwrap();
+        let text = format!(
+            "layer seven\nteam t turns\ndoctor {bad}\ndoctor {}",
+            good.addr
+        );
+        let desk = desk::open(settings(&text, &[]).unwrap()).unwrap().0;
+        let post = |text: &str| post(desk, text).unwrap();
+        for _ in 0..6 {
+            assert!(post(&letter("/", "x")).contains("200 OK"));
+        }
+        let order = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\
+            Connection: close\r\n\r\n";
+        let answers = (0..6).map(|_| post(order));
+        assert!(answers.filter(|a| a.contains("502 Bad")).count() >= 2);
+    }
+
+    #[test]
+    fn the_cookie_leads_back() {
+        let all = doctors("abc", 0).unwrap();
+        let text = "layer seven\ncookie place\nteam main same
+            doctor a\ndoctor b\ndoctor c";
+        let desk = desk::open(settings(text, &all).unwrap()).unwrap().0;
+        let who =
+            |a: &str| a.split("\r\n\r\n").nth(1).unwrap()[..1].to_string();
+        for _ in 0..8 {
+            let first = post(desk, &letter("/", "x")).unwrap();
+            let note = first.split("Set-Cookie: ").nth(1).unwrap();
+            let note = note.split(';').next().unwrap();
+            let again = letter("/", &format!("x\r\nCookie: q=1; {note}"));
+            for _ in 0..4 {
+                let answer = post(desk, &again).unwrap();
+                assert_eq!(who(&answer), who(&first));
+                assert!(!answer.contains("Set-Cookie"));
+            }
+        }
     }
 }

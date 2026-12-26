@@ -33,4 +33,17 @@ impl<T> Slots<T> {
         }
         thing
     }
+
+    /// Lifts something out for a moment; its place is kept for it.
+    pub fn lift(&mut self, n: usize) -> Option<T> {
+        self.list.get_mut(n)?.take()
+    }
+
+    pub fn put_back(&mut self, n: usize, thing: T) {
+        self.list[n] = Some(thing);
+    }
+
+    pub fn forget(&mut self, n: usize) {
+        self.free.push(n);
+    }
 }

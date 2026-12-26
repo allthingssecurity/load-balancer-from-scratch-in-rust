@@ -9,17 +9,39 @@ pub struct Settings {
     pub teams: Vec<Arc<Team>>,
     /// Only for trying out what happens without any care.
     pub careless: bool,
+    pub layer: Layer,
+    pub rules: Vec<Rule>,
+    /// Layer 4: tell the doctor in a line of its own who is calling.
+    pub announce: bool,
+    /// Layer 7: the name of the cookie that leads back to the same doctor.
+    pub cookie: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Layer {
+    Four,
+    Seven,
+}
+
+/// `send HOST/PATH to TEAM`: which letters go to which team.
+pub struct Rule {
+    pub host: String,
+    pub path: String,
+    pub team: usize,
 }
 
 impl Settings {
     pub fn new(teams: Vec<Arc<Team>>) -> Settings {
-        let careless = false;
         Settings {
             host: [127, 0, 0, 1],
             door: 0,
             desks: 2,
             teams,
-            careless,
+            careless: false,
+            layer: Layer::Four,
+            rules: vec![],
+            announce: false,
+            cookie: None,
         }
     }
 
@@ -30,6 +52,7 @@ impl Settings {
     pub fn read(text: &str) -> Result<Settings, String> {
         let mut s = Settings::new(vec![]);
         let mut teams: Vec<(String, Way, Vec<Arc<Card>>)> = vec![];
+        let mut sends = vec![];
         let mut gentle = 0.0;
         for (n, line) in text.lines().enumerate() {
             let line = line.split('#').next().unwrap();
@@ -74,6 +97,15 @@ impl Settings {
                 ["gentle", secs] => {
                     gentle = secs.parse().map_err(|_| wrong())?
                 }
+                ["layer", "four"] => s.layer = Layer::Four,
+                ["layer", "seven"] => s.layer = Layer::Seven,
+                ["announce"] => s.announce = true,
+                ["cookie", name] => s.cookie = Some(name.to_string()),
+                ["send", what, "to", team] => {
+                    let slash = what.find('/').ok_or_else(wrong)?;
+                    let (host, path) = what.split_at(slash);
+                    sends.push((host.to_string(), path.to_string(), team, n));
+                }
                 _ => return Err(wrong()),
             }
         }
@@ -85,6 +117,15 @@ impl Settings {
         s.teams = teams.into_iter().map(team).collect();
         if s.teams.is_empty() || s.teams.iter().any(|t| t.cards.is_empty()) {
             return Err("there must be a team with a doctor in it".into());
+        }
+        for (host, path, team, n) in sends {
+            let team = s.teams.iter().position(|t| t.name == team);
+            let none = || format!("line {}: there is no such team", n + 1);
+            s.rules.push(Rule {
+                host,
+                path,
+                team: team.ok_or_else(none)?,
+            });
         }
         Ok(s)
     }
