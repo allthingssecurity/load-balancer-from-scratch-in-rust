@@ -8,8 +8,9 @@ use crate::poll::{Event, Poller};
 use crate::settings::Settings;
 use crate::slots::Slots;
 use crate::team::{Seat, Team, hash};
+use crate::two::{self, Talk, Todo};
 use std::collections::HashMap;
-use std::io::Result;
+use std::io::{Error, Result};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 
@@ -21,6 +22,13 @@ pub struct Visit {
     letter: Letter,
     /// After this letter the visitor's line is closed.
     last: bool,
+    /// The line is sealed. And: we are still agreeing on the keys.
+    sealed: bool,
+    greeting: bool,
+    /// HTTP/2: many letters at once on this line. Each is a visit of its
+    /// own, and knows to whom it belongs.
+    talk: Option<Box<Talk>>,
+    parent: Option<(usize, u32)>,
 }
 
 /// Whose fault is it that we can't go on?
@@ -88,6 +96,10 @@ impl Visit {
             doctor: None,
             letter: Letter::none(),
             last: false,
+            sealed: false,
+            greeting: false,
+            talk: None,
+            parent: None,
         }
     }
 }
@@ -119,7 +131,7 @@ impl Seven<'_> {
             line.can_read = true;
             let quiet = matches!(line.fill(), Ok(false));
             if !new && quiet && !line.ended {
-                self.p.renumber(&line.sock, n * 2 + 1)?;
+                self.p.renumber(line.sock.as_ref().unwrap(), n * 2 + 1)?;
                 return Ok((line, true));
             }
         }
@@ -262,7 +274,11 @@ impl Seven<'_> {
             }
         }
         let safe = ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"];
-        let extra = [("X-Forwarded-For", ip)];
+        let how = if v.sealed { "https" } else { "http" };
+        let extra = [
+            ("X-Forwarded-For", ip),
+            ("X-Forwarded-Proto", how.to_string()),
+        ];
         v.last = version != "HTTP/1.1" || head.says("connection", "close");
         v.letter = Letter {
             head: head.write(&extra),
@@ -417,14 +433,18 @@ impl Seven<'_> {
         Ok(Went::More)
     }
 
-    /// Something happened at this visit. True: there is more to do.
-    fn drive(&mut self, n: usize) -> bool {
+    /// Something happened at this visit, or at one of its letters (`only`).
+    /// True: there is more to do.
+    fn drive(&mut self, n: usize, only: Option<u32>) -> bool {
         // We lift the visit out, so that `self` is free for other things.
         let Some(mut v) = self.visits.lift(n) else {
             return false;
         };
-        match self.step(&mut v, n) {
+        match self.go_on(&mut v, n, only) {
             Ok(Went::Over) | Err(_) => {
+                for stream in v.talk.iter().flat_map(|t| t.streams.values()) {
+                    self.visits.take(stream.visit);
+                }
                 self.visits.forget(n);
                 false
             }
@@ -434,15 +454,152 @@ impl Seven<'_> {
             }
         }
     }
+
+    fn go_on(
+        &mut self,
+        v: &mut Visit,
+        n: usize,
+        only: Option<u32>,
+    ) -> Result<Went> {
+        if v.greeting {
+            v.visitor.fill()?;
+            v.visitor.flush()?;
+            let seal = v.visitor.seal.as_ref().unwrap();
+            if seal.is_handshaking() {
+                let ended = v.visitor.ended;
+                return Ok(if ended { Went::Over } else { Went::Wait });
+            }
+            v.greeting = false;
+            if seal.alpn_protocol() == Some(b"h2") {
+                v.talk = Some(Box::new(Talk::new()));
+            }
+        }
+        if v.talk.is_none() && v.parent.is_none() && v.doctor.is_none() {
+            // Without a seal nobody has told us beforehand that it will be
+            // HTTP/2. But it always begins with the same words.
+            v.visitor.fill()?;
+            if v.visitor.input.rest().starts_with(b"PRI * HTTP/2.0") {
+                v.talk = Some(Box::new(Talk::new()));
+            }
+        }
+        let Some(mut talk) = v.talk.take() else {
+            return self.step(v, n);
+        };
+        let went = self.converse(v, n, &mut talk, only);
+        v.talk = Some(talk);
+        went
+    }
+
+    /// HTTP/2: reads the frames and looks after the streams.
+    fn converse(
+        &mut self,
+        v: &mut Visit,
+        n: usize,
+        talk: &mut Talk,
+        only: Option<u32>,
+    ) -> Result<Went> {
+        if let Some(id) = only {
+            self.stream(v, talk, id)?;
+        }
+        for _ in 0..16 {
+            let mut moved = v.visitor.fill()?;
+            while !v.visitor.output.is_full()
+                && let Some(todo) =
+                    talk.read(&mut v.visitor).map_err(Error::other)?
+            {
+                moved = true;
+                match todo {
+                    Todo::Nothing => {}
+                    Todo::Open(id, letter) => {
+                        let mut child =
+                            Visit::new(Line::in_memory(&letter), v.from);
+                        child.sealed = true;
+                        child.parent = Some((n, id));
+                        let place = self.visits.put(Box::new(child));
+                        talk.streams.get_mut(&id).unwrap().visit = place;
+                        self.stream(v, talk, id)?;
+                    }
+                    Todo::Look(id) => self.stream(v, talk, id)?,
+                    Todo::Drop(id) => {
+                        if let Some(stream) = talk.streams.remove(&id) {
+                            self.visits.take(stream.visit);
+                        }
+                    }
+                }
+            }
+            // Something moved: perhaps there is room again for a stream
+            // that had to wait. We look at every one of them once more.
+            if moved || talk.again {
+                let all: Vec<u32> = talk.streams.keys().copied().collect();
+                for id in all {
+                    self.stream(v, talk, id)?;
+                }
+            }
+            moved |= v.visitor.flush()?;
+            talk.again = moved;
+            let done = talk.over && talk.streams.is_empty();
+            if v.visitor.ended || done && v.visitor.output.is_empty() {
+                return Ok(Went::Over);
+            }
+            if !moved {
+                return Ok(Went::Wait);
+            }
+        }
+        Ok(Went::More)
+    }
+
+    /// One stream: the visit in memory takes its steps, and what it wants
+    /// to say goes out as frames.
+    fn stream(
+        &mut self,
+        v: &mut Visit,
+        talk: &mut Talk,
+        id: u32,
+    ) -> Result<()> {
+        let Some(place) = talk.streams.get(&id).map(|s| s.visit) else {
+            return Ok(());
+        };
+        let Some(mut child) = self.visits.lift(place) else {
+            return Ok(());
+        };
+        loop {
+            let went = self.step(&mut child, place).unwrap_or(Went::Over);
+            let pumped = talk.pump(id, &mut child.visitor, &mut v.visitor);
+            let Ok((moved, end)) = pumped else {
+                self.visits.put_back(place, child);
+                return Err(Error::other("a letter we can't translate"));
+            };
+            let over = went == Went::Over && child.visitor.output.is_empty();
+            if end || over {
+                if end {
+                    // One more step, so that the line gets into the drawer.
+                    let _ = self.step(&mut child, place);
+                } else {
+                    two::reset(&mut v.visitor.output, id, 2);
+                }
+                talk.streams.remove(&id);
+                self.visits.forget(place);
+                return Ok(());
+            }
+            if !moved && went != Went::More {
+                self.visits.put_back(place, child);
+                return Ok(());
+            }
+        }
+    }
 }
 
 impl Work for Seven<'_> {
     fn come(&mut self, visitor: TcpStream, from: SocketAddr) -> Result<()> {
-        let n = self
-            .visits
-            .put(Box::new(Visit::new(Line::new(visitor), from)));
-        self.p
-            .watch(&self.visits.get(n).unwrap().visitor.sock, n * 2)
+        let mut v = Visit::new(Line::new(visitor), from);
+        if let Some(seal) = &self.s.seal {
+            let seal = rustls::ServerConnection::new(seal.clone());
+            v.visitor.seal = Some(Box::new(seal.map_err(Error::other)?));
+            (v.sealed, v.greeting) = (true, true);
+        }
+        let n = self.visits.put(Box::new(v));
+        let sock = self.visits.get(n).unwrap().visitor.sock.as_ref();
+        self.p.watch(sock.unwrap(), n * 2)
     }
 
     fn hear(&mut self, e: Event) -> bool {
@@ -457,7 +614,8 @@ impl Work for Seven<'_> {
             line.can_read |= e.read;
             line.can_write |= e.write;
         }
-        self.drive(n)
+        let (n, only) = v.parent.map_or((n, None), |(p, id)| (p, Some(id)));
+        self.drive(n, only)
     }
 }
 

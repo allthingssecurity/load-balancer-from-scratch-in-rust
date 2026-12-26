@@ -74,7 +74,8 @@ struct Echo<'a> {
 impl Work for Echo<'_> {
     fn come(&mut self, visitor: TcpStream, _: SocketAddr) -> Result<()> {
         let n = self.lines.put(Line::new(visitor));
-        self.p.watch(&self.lines.get(n).unwrap().sock, n)
+        let line = self.lines.get(n).unwrap();
+        self.p.watch(line.sock.as_ref().unwrap(), n)
     }
 
     fn hear(&mut self, e: Event) -> bool {
@@ -470,6 +471,71 @@ pub fn drawer() -> Result<()> {
     Ok(())
 }
 
+/// A visitor who speaks HTTP/2: asks for all paths at once, and gives back
+/// the number of bytes that came for each.
+pub fn ask_two(to: SocketAddr, paths: &[String]) -> Result<Vec<usize>> {
+    use crate::hpack::pack;
+    use crate::line::Tray;
+    use crate::two::{DATA, END, HEAD, HEAD_DONE, RESET, WINDOW, frame};
+    let mut line = TcpStream::connect(to)?;
+    line.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut out = Tray::default();
+    out.put(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    frame(&mut out, 4, 0, 0, &[]);
+    for (n, path) in paths.iter().enumerate() {
+        let field = |(n, v): (&str, &str)| (n.to_string(), v.to_string());
+        let fields = [
+            (":method", "GET"),
+            (":scheme", "http"),
+            (":authority", "x"),
+            (":path", path),
+        ];
+        let head = pack(&fields.map(field));
+        frame(&mut out, HEAD, HEAD_DONE | END, n as u32 * 2 + 1, &head);
+    }
+    line.write_all(out.rest())?;
+    let (mut got, mut open) = (vec![0; paths.len()], paths.len());
+    while open > 0 {
+        let mut head = [0; 9];
+        line.read_exact(&mut head)?;
+        let word = |b: &[u8]| u32::from_be_bytes(*b.first_chunk().unwrap());
+        let size = word(&[0, head[0], head[1], head[2]]);
+        let (kind, flags, id) = (head[3], head[4], word(&head[5..]));
+        line.read_exact(&mut vec![0; size as usize])?;
+        if kind == RESET {
+            return Err(std::io::Error::other("a stream broke off"));
+        }
+        if kind == DATA && size > 0 {
+            got[id as usize / 2] += size as usize;
+            let mut room = Tray::default();
+            frame(&mut room, WINDOW, 0, 0, &size.to_be_bytes());
+            frame(&mut room, WINDOW, 0, id, &size.to_be_bytes());
+            line.write_all(room.rest())?;
+        }
+        if matches!(kind, DATA | HEAD) && flags & END != 0 {
+            open -= 1;
+        }
+    }
+    Ok(got)
+}
+
+/// Chapter 8: twenty letters on one line, in the old way and in the new.
+pub fn streams() -> Result<()> {
+    let text = "layer seven\nteam main turns\ndoctor a\ndoctor b";
+    let (desk, _) = desk::open(settings(text, &doctors("ab", 100)?)?)?;
+    let start = Instant::now();
+    let mut all = letter("/", "x");
+    all = all.replace("Connection: close\r\n", "").repeat(19) + &all;
+    let answers = post(desk, &all)?.matches("200 OK").count();
+    let time = start.elapsed().as_millis();
+    println!("HTTP/1.1: {answers} answers after {time} ms");
+    let start = Instant::now();
+    let answers = ask_two(desk, &vec!["/".to_string(); 20])?.len();
+    let time = start.elapsed().as_millis();
+    println!("HTTP/2:   {answers} answers after {time} ms");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,5 +720,30 @@ mod tests {
                 assert!(!answer.contains("Set-Cookie"));
             }
         }
+    }
+
+    #[test]
+    fn many_streams_on_one_line() {
+        let desk = seven("", &doctors("abc", 0).unwrap());
+        let paths: Vec<String> =
+            (0..40).map(|n| format!("/send/{}", n * 50_000)).collect();
+        let got = ask_two(desk, &paths).unwrap();
+        let right: Vec<usize> = (0..40).map(|n| n * 50_000).collect();
+        assert_eq!(got, right);
+    }
+
+    #[test]
+    fn the_example_from_the_rfc_is_unpacked() {
+        // RFC 7541, C.4.1: a request with packed letters.
+        let raw = [
+            0x82, 0x86, 0x84, 0x41, 0x8c, 0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a,
+            0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff,
+        ];
+        let fields = crate::hpack::Unpack::new().fields(&raw).unwrap();
+        let text: Vec<_> =
+            fields.iter().map(|(n, v)| format!("{n}={v}")).collect();
+        let right = ":method=GET :scheme=http :path=/ \
+            :authority=www.example.com";
+        assert_eq!(text.join(" "), right);
     }
 }

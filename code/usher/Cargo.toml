@@ -7,3 +7,4 @@ publish = false
 
 [dependencies]
 libc = "0.2"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

@@ -50,7 +50,9 @@ impl Tray {
 }
 
 pub struct Line {
-    pub sock: TcpStream,
+    /// None: a visitor who is there only in memory (see two.rs).
+    pub sock: Option<TcpStream>,
+    pub seal: Option<Box<rustls::ServerConnection>>,
     pub can_read: bool,
     pub can_write: bool,
     /// What came from there, and what is to go there.
@@ -66,7 +68,8 @@ pub struct Line {
 impl Line {
     pub fn new(sock: TcpStream) -> Line {
         Line {
-            sock,
+            sock: Some(sock),
+            seal: None,
             can_read: false,
             can_write: false,
             input: Tray::default(),
@@ -77,10 +80,37 @@ impl Line {
         }
     }
 
+    pub fn in_memory(letter: &[u8]) -> Line {
+        let mut line = Line {
+            sock: None,
+            seal: None,
+            can_read: false,
+            can_write: false,
+            input: Tray::default(),
+            output: Tray::default(),
+            ended: false,
+            closed: false,
+            sent: false,
+        };
+        line.input.put(letter);
+        line
+    }
+
     /// Reads until the tray is full or nothing more is there.
     /// True: something has happened.
     pub fn fill(&mut self) -> Result<bool> {
-        let sock = &mut self.sock;
+        let Some(sock) = self.sock.as_mut() else {
+            return Ok(false);
+        };
+        if let Some(seal) = self.seal.as_mut() {
+            return crate::seal::fill(
+                seal,
+                sock,
+                &mut self.input,
+                &mut self.can_read,
+                &mut self.ended,
+            );
+        }
         SHOVEL.with_borrow_mut(|shovel| {
             let mut moved = false;
             while self.can_read && !self.ended && !self.input.is_full() {
@@ -102,7 +132,17 @@ impl Line {
 
     /// Writes until the tray is empty or the line takes no more.
     pub fn flush(&mut self) -> Result<bool> {
-        let sock = &mut self.sock;
+        let Some(sock) = self.sock.as_mut() else {
+            return Ok(false);
+        };
+        if let Some(seal) = self.seal.as_mut() {
+            return crate::seal::flush(
+                seal,
+                sock,
+                &mut self.output,
+                &mut self.can_write,
+            );
+        }
         let mut moved = false;
         while self.can_write && !self.output.is_empty() {
             match sock.write(self.output.rest()) {
@@ -123,7 +163,9 @@ impl Line {
     /// Says "that was all from me". The other direction stays open.
     pub fn close(&mut self) {
         self.closed = true;
-        let _ = self.sock.shutdown(Shutdown::Write);
+        if let Some(sock) = &self.sock {
+            let _ = sock.shutdown(Shutdown::Write);
+        }
     }
 }
 

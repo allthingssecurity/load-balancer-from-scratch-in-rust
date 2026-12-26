@@ -4,16 +4,20 @@ mod dice;
 mod doctor;
 mod four;
 mod health;
+mod hpack;
 mod http;
 mod line;
 mod pass;
 mod poll;
 mod queue;
+mod seal;
 mod settings;
 mod seven;
 mod slots;
+mod tables;
 mod team;
 mod try_out;
+mod two;
 
 fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
@@ -75,6 +79,7 @@ fn run(words: &[&str]) -> std::io::Result<()> {
         ["letters"] => try_out::letters()?,
         ["smuggle"] => try_out::smuggle()?,
         ["drawer"] => try_out::drawer()?,
+        ["streams"] => try_out::streams()?,
         _ => println!("usher {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())

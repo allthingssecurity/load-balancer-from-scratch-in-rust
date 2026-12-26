@@ -15,6 +15,8 @@ pub struct Settings {
     pub announce: bool,
     /// Layer 7: the name of the cookie that leads back to the same doctor.
     pub cookie: Option<String>,
+    /// Layer 7: the certificates and keys, if the lines are to be sealed.
+    pub seal: Option<Arc<rustls::ServerConfig>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -42,6 +44,7 @@ impl Settings {
             rules: vec![],
             announce: false,
             cookie: None,
+            seal: None,
         }
     }
 
@@ -53,6 +56,7 @@ impl Settings {
         let mut s = Settings::new(vec![]);
         let mut teams: Vec<(String, Way, Vec<Arc<Card>>)> = vec![];
         let mut sends = vec![];
+        let mut seals = vec![];
         let mut gentle = 0.0;
         for (n, line) in text.lines().enumerate() {
             let line = line.split('#').next().unwrap();
@@ -106,6 +110,7 @@ impl Settings {
                     let (host, path) = what.split_at(slash);
                     sends.push((host.to_string(), path.to_string(), team, n));
                 }
+                ["seal", name, folder] => seals.push((name, folder)),
                 _ => return Err(wrong()),
             }
         }
@@ -126,6 +131,9 @@ impl Settings {
                 path,
                 team: team.ok_or_else(none)?,
             });
+        }
+        if !seals.is_empty() {
+            s.seal = Some(crate::seal::open(&seals)?);
         }
         Ok(s)
     }

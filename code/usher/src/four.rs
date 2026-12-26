@@ -139,8 +139,8 @@ impl Work for Four<'_> {
                 .as_bytes(),
             );
         }
-        self.p.watch(&pair.visitor.sock, n * 2)?;
-        self.p.watch(&pair.doctor.sock, n * 2 + 1)
+        self.p.watch(pair.visitor.sock.as_ref().unwrap(), n * 2)?;
+        self.p.watch(pair.doctor.sock.as_ref().unwrap(), n * 2 + 1)
     }
 
     fn hear(&mut self, e: Event) -> bool {
@@ -160,7 +160,7 @@ impl Work for Four<'_> {
             if !of_doctor {
                 return false; // we don't know yet if the doctor is there
             }
-            let sock = &pair.doctor.sock;
+            let sock = pair.doctor.sock.as_ref().unwrap();
             pair.reached = sock.peer_addr().is_ok();
             if !pair.reached {
                 if let Ok(None) = sock.take_error() {
