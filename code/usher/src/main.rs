@@ -7,6 +7,7 @@ mod health;
 mod hpack;
 mod http;
 mod line;
+mod out;
 mod pass;
 mod poll;
 mod queue;
@@ -80,6 +81,8 @@ fn run(words: &[&str]) -> std::io::Result<()> {
         ["smuggle"] => try_out::smuggle()?,
         ["drawer"] => try_out::drawer()?,
         ["streams"] => try_out::streams()?,
+        ["calls"] => try_out::calls()?,
+        ["ports"] => try_out::ports()?,
         _ => println!("usher {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())

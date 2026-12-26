@@ -77,6 +77,7 @@ pub fn open(settings: Settings) -> Result<(SocketAddr, Arc<Settings>)> {
             let end = match s.layer {
                 Layer::Four => crate::four::run(&door, s, n as u64),
                 Layer::Seven => crate::seven::run(&door, s, n as u64),
+                Layer::Out => crate::out::run(&door, s),
             };
             if let Err(e) = end {
                 eprintln!("a desk had to close: {e}");

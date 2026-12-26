@@ -1,4 +1,5 @@
 //! Reads the settings: one line, one thing.
+use crate::out::Calls;
 use crate::team::{Card, Team, Way};
 use std::sync::Arc;
 
@@ -17,12 +18,17 @@ pub struct Settings {
     pub cookie: Option<String>,
     /// Layer 7: the certificates and keys, if the lines are to be sealed.
     pub seal: Option<Arc<rustls::ServerConfig>>,
+    pub allow: Vec<Allow>,
+    /// At most so many lines to the outside for one caller. 0: no limit.
+    pub each: usize,
+    pub calls: Arc<Calls>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Layer {
     Four,
     Seven,
+    Out,
 }
 
 /// `send HOST/PATH to TEAM`: which letters go to which team.
@@ -30,6 +36,12 @@ pub struct Rule {
     pub host: String,
     pub path: String,
     pub team: usize,
+}
+
+/// `allow WHO NAME`: who may call whom outside.
+pub struct Allow {
+    pub who: String,
+    pub name: String,
 }
 
 impl Settings {
@@ -45,6 +57,9 @@ impl Settings {
             announce: false,
             cookie: None,
             seal: None,
+            allow: vec![],
+            each: 0,
+            calls: Arc::default(),
         }
     }
 
@@ -111,6 +126,12 @@ impl Settings {
                     sends.push((host.to_string(), path.to_string(), team, n));
                 }
                 ["seal", name, folder] => seals.push((name, folder)),
+                ["layer", "out"] => s.layer = Layer::Out,
+                ["allow", who, name] => {
+                    let (who, name) = (who.to_string(), name.to_lowercase());
+                    s.allow.push(Allow { who, name });
+                }
+                ["each", most] => s.each = most.parse().map_err(|_| wrong())?,
                 _ => return Err(wrong()),
             }
         }
@@ -120,7 +141,8 @@ impl Settings {
             Arc::new(team)
         };
         s.teams = teams.into_iter().map(team).collect();
-        if s.teams.is_empty() || s.teams.iter().any(|t| t.cards.is_empty()) {
+        let empty = s.teams.is_empty() && s.layer != Layer::Out;
+        if empty || s.teams.iter().any(|t| t.cards.is_empty()) {
             return Err("there must be a team with a doctor in it".into());
         }
         for (host, path, team, n) in sends {

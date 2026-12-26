@@ -536,6 +536,76 @@ pub fn streams() -> Result<()> {
     Ok(())
 }
 
+/// Asks the desk for a line to `name`. Back come the line and the answer.
+fn call(desk: SocketAddr, name: &str) -> Result<(TcpStream, String)> {
+    let mut line = TcpStream::connect(desk)?;
+    line.set_read_timeout(Some(Duration::from_secs(5)))?;
+    write!(line, "CONNECT {name} HTTP/1.1\r\nHost: {name}\r\n\r\n")?;
+    let (mut answer, mut byte) = (vec![], [0]);
+    while !answer.ends_with(b"\r\n\r\n") && line.read(&mut byte)? > 0 {
+        answer.push(byte[0]);
+    }
+    let answer = String::from_utf8_lossy(&answer);
+    Ok((line, answer.lines().next().unwrap_or("nothing").to_string()))
+}
+
+/// Chapter 9: who may call whom?
+pub fn calls() -> Result<()> {
+    let doctor = Doctor::start(0, "a", 0)?;
+    let port = doctor.addr.port();
+    let text = format!("layer out\neach 2\nallow * localhost:{port}");
+    let mut s = settings(&text, &[])?;
+    s.careless = true; // here even inside addresses count as outside
+    let (desk, _) = desk::open(s)?;
+    let (mut line, answer) = call(desk, &format!("localhost:{port}"))?;
+    println!("a name on the list:       {answer}");
+    writeln!(line, "hello")?;
+    let mut said = String::new();
+    BufReader::new(line.try_clone()?).read_line(&mut said)?;
+    println!("   and through the line:  {}", said.trim_end());
+    let (_, answer) = call(desk, "elsewhere.example:443")?;
+    println!("a name that isn't:        {answer}");
+    let (_, answer) = call(desk, "localhost:22")?;
+    println!("the wrong port:           {answer}");
+    let (_second, _) = call(desk, &format!("localhost:{port}"))?;
+    let (_, answer) = call(desk, &format!("localhost:{port}"))?;
+    println!("a third line at once:     {answer}");
+    let (desk, _) = desk::open(settings(&text, &[])?)?;
+    let (_, answer) = call(desk, &format!("localhost:{port}"))?;
+    println!("on the list, but inside:  {answer}");
+    Ok(())
+}
+
+/// Chapter 9: how many new lines a second can this machine open to one
+/// address, if none is used twice?
+pub fn ports() -> Result<()> {
+    let ask = |name: &str| -> Result<f64> {
+        let mut sysctl = std::process::Command::new("sysctl");
+        let out = sysctl.args(["-n", name]).output()?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        text.parse().map_err(std::io::Error::other)
+    };
+    let (first, last, rest) = if cfg!(target_os = "macos") {
+        let range = "net.inet.ip.portrange";
+        let rest = ask("net.inet.tcp.msl")? * 2.0 / 1000.0;
+        (
+            ask(&format!("{range}.first"))?,
+            ask(&format!("{range}.last"))?,
+            rest,
+        )
+    } else {
+        let file = "/proc/sys/net/ipv4/ip_local_port_range";
+        let text = std::fs::read_to_string(file)?;
+        let mut n = text.split_whitespace().map(|n| n.parse().unwrap());
+        (n.next().unwrap(), n.next().unwrap(), 60.0)
+    };
+    let all = last - first + 1.0;
+    println!("numbers {first} to {last}: that makes {all}");
+    println!("each one rests for {rest} seconds afterwards");
+    println!("new lines a second, for ever: {:.0}", all / rest);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -745,5 +815,30 @@ mod tests {
         let right = ":method=GET :scheme=http :path=/ \
             :authority=www.example.com";
         assert_eq!(text.join(" "), right);
+    }
+
+    #[test]
+    fn only_what_is_allowed_gets_out() {
+        let doctor = Doctor::start(0, "a", 0).unwrap();
+        let port = doctor.addr.port();
+        let text = format!(
+            "layer out\nallow 127.0.0.1 *.example.com\n\
+            allow * localhost:{port}"
+        );
+        let mut s = settings(&text, &[]).unwrap();
+        s.careless = true;
+        let desk = desk::open(s).unwrap().0;
+        let good = format!("localhost:{port}");
+        assert!(call(desk, &good).unwrap().1.contains("200"));
+        for bad in ["localhost:1", "example.com:443", "badexample.com:443"] {
+            assert!(call(desk, bad).unwrap().1.contains("403"), "{bad}");
+        }
+        let desk = desk::open(settings(&text, &[]).unwrap()).unwrap().0;
+        assert!(call(desk, &good).unwrap().1.contains("403"));
+        for inside in ["10.1.2.3", "169.254.169.254", "127.0.0.1", "100.64.0.1"]
+        {
+            let addr = SocketAddr::new(inside.parse().unwrap(), 443);
+            assert!(!crate::out::is_outside(&addr));
+        }
     }
 }
