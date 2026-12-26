@@ -1,0 +1,84 @@
+Three rented Linux machines of the same kind in one place, Ubuntu 26.04, 26 December 2026:
+visitors 8 processors, desk 4, servers 8. usher, nginx 1.28.3, HAProxy 3.2.25, four threads each. Scripts: code/lab.
+5 seconds for each line; tools wrk and h2load. 1 KB is 1,024 bytes, 1 MB is 1,000,000.
+
+First run. In it, nginx could not write its temporary files (a mistake in our setup), so its large files at Layer 7
+broke off about 30 times a round. For that reason large files at Layer 7 were repeated for all three, see below.
+
+direct   nobody between, 1 KB      519789/s  99% 373.00us 
+direct   nobody between, 1 MB        2458/s  99% 44.63ms 
+round 1: usher    layer 4, 1 KB             219734/s  99% 687.00us 
+round 1: usher    layer 4, 1 MB               2350/s  99% 39.29ms 
+round 1: usher    layer 7, 1 KB             156418/s  99% 1.11ms 
+round 1: usher    layer 7, 1 MB               2309/s  99% 59.97ms 
+round 1: usher    sealed, 1 at a time       106491/s  failed 0, 4xx and 5xx 0
+round 1: usher    sealed, 32 at a time      106253/s  failed 0, 4xx and 5xx 0
+round 1: nginx    layer 4, 1 KB             227315/s  99% 625.00us 
+round 1: nginx    layer 4, 1 MB               2339/s  99% 38.54ms 
+round 1: nginx    layer 7, 1 KB             168869/s  99% 0.88ms 
+round 1: nginx    layer 7, 1 MB               2372/s  99% 44.25ms   Socket errors: connect 0, read 33, write 0, timeout 0
+round 1: nginx    sealed, 1 at a time       126938/s  failed 0, 4xx and 5xx 0
+round 1: nginx    sealed, 32 at a time      146820/s  failed 0, 4xx and 5xx 0
+round 1: haproxy  layer 4, 1 KB             208502/s  99% 738.00us 
+round 1: haproxy  layer 4, 1 MB               2390/s  99% 35.12ms 
+round 1: haproxy  layer 7, 1 KB             139426/s  99% 1.13ms 
+round 1: haproxy  layer 7, 1 MB               1996/s  99% 47.65ms 
+round 1: haproxy  sealed, 1 at a time       110924/s  failed 0, 4xx and 5xx 0
+round 1: haproxy  sealed, 32 at a time      123943/s  failed 0, 4xx and 5xx 0
+round 2: usher    layer 4, 1 KB             222916/s  99% 676.00us 
+round 2: usher    layer 4, 1 MB               2398/s  99% 38.92ms 
+round 2: usher    layer 7, 1 KB             156809/s  99% 1.16ms 
+round 2: usher    layer 7, 1 MB               2433/s  99% 51.78ms 
+round 2: usher    sealed, 1 at a time       107135/s  failed 0, 4xx and 5xx 0
+round 2: usher    sealed, 32 at a time      107633/s  failed 0, 4xx and 5xx 0
+round 2: nginx    layer 4, 1 KB             229642/s  99% 634.00us 
+round 2: nginx    layer 4, 1 MB               2394/s  99% 50.21ms 
+round 2: nginx    layer 7, 1 KB             169004/s  99% 848.00us 
+round 2: nginx    layer 7, 1 MB               2351/s  99% 47.12ms   Socket errors: connect 0, read 29, write 0, timeout 0
+round 2: nginx    sealed, 1 at a time       127010/s  failed 0, 4xx and 5xx 0
+round 2: nginx    sealed, 32 at a time      146560/s  failed 0, 4xx and 5xx 0
+round 2: haproxy  layer 4, 1 KB             212251/s  99% 790.00us 
+round 2: haproxy  layer 4, 1 MB               2368/s  99% 43.79ms 
+round 2: haproxy  layer 7, 1 KB             140498/s  99% 1.15ms 
+round 2: haproxy  layer 7, 1 MB               2032/s  99% 45.93ms 
+round 2: haproxy  sealed, 1 at a time       110056/s  failed 0, 4xx and 5xx 0
+round 2: haproxy  sealed, 32 at a time      123247/s  failed 0, 4xx and 5xx 0
+round 3: usher    layer 4, 1 KB             223514/s  99% 686.00us 
+round 3: usher    layer 4, 1 MB               2385/s  99% 37.35ms 
+round 3: usher    layer 7, 1 KB             156259/s  99% 1.28ms 
+round 3: usher    layer 7, 1 MB               2344/s  99% 43.51ms 
+round 3: usher    sealed, 1 at a time       106874/s  failed 0, 4xx and 5xx 0
+round 3: usher    sealed, 32 at a time      109560/s  failed 0, 4xx and 5xx 0
+round 3: nginx    layer 4, 1 KB             230678/s  99% 634.00us 
+round 3: nginx    layer 4, 1 MB               2389/s  99% 37.33ms 
+round 3: nginx    layer 7, 1 KB             170101/s  99% 831.00us 
+round 3: nginx    layer 7, 1 MB               2386/s  99% 41.64ms   Socket errors: connect 0, read 32, write 0, timeout 0
+round 3: nginx    sealed, 1 at a time       128256/s  failed 0, 4xx and 5xx 0
+round 3: nginx    sealed, 32 at a time      148099/s  failed 0, 4xx and 5xx 0
+round 3: haproxy  layer 4, 1 KB             207923/s  99% 743.00us 
+round 3: haproxy  layer 4, 1 MB               2386/s  99% 43.38ms 
+round 3: haproxy  layer 7, 1 KB             139642/s  99% 1.09ms 
+round 3: haproxy  layer 7, 1 MB               1964/s  99% 44.40ms 
+round 3: haproxy  sealed, 1 at a time       110497/s  failed 0, 4xx and 5xx 0
+round 3: haproxy  sealed, 32 at a time      124297/s  failed 0, 4xx and 5xx 0
+
+Second run, with proxy_max_temp_file_size 0 for nginx: large files, then small ones, at Layer 7
+
+round 1 nginx:      99%   34.51ms Requests/sec:   2382.43 
+round 1 nginx: Requests/sec: 169745.04 
+round 1 usher:      99%   41.21ms Requests/sec:   2375.28 
+round 1 usher: Requests/sec: 155786.36 
+round 1 haproxy:      99%   36.32ms Requests/sec:   2042.52 
+round 1 haproxy: Requests/sec: 139309.00 
+round 2 nginx:      99%   39.82ms Requests/sec:   2376.23 
+round 2 nginx: Requests/sec: 169198.03 
+round 2 usher:      99%   38.24ms Requests/sec:   2410.43 
+round 2 usher: Requests/sec: 154892.23 
+round 2 haproxy:      99%   38.40ms Requests/sec:   1947.65 
+round 2 haproxy: Requests/sec: 138833.91 
+round 3 nginx:      99%   37.16ms Requests/sec:   2390.02 
+round 3 nginx: Requests/sec: 168128.21 
+round 3 usher:      99%   39.83ms Requests/sec:   2402.54 
+round 3 usher: Requests/sec: 155300.26 
+round 3 haproxy:      99%   39.58ms Requests/sec:   1957.05 
+round 3 haproxy: Requests/sec: 139265.64 

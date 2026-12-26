@@ -1,0 +1,13 @@
+1 KB, 128 lines, nobody between       382895/s  99%   0.92ms  461.56MB/s 
+1 KB, 128 lines, usher Layer 7        133011/s  99%   1.15ms  157.29MB/s 
+1 KB, 128 lines, nginx Layer 7        129349/s  99%   1.34ms  155.92MB/s 
+1 KB, 128 lines, haproxy Layer 7      128259/s  99%   1.57ms  151.67MB/s 
+1 KB, 128 lines, usher Layer 4        206821/s  99% 808.00us  249.31MB/s 
+1 KB, 128 lines, nginx Layer 4        205888/s  99%   0.87ms  248.19MB/s 
+1 KB, 128 lines, haproxy Layer 4      186070/s  99%   0.89ms  224.30MB/s 
+1 MB, 16 lines, usher Layer 7           6736/s  99%   3.00ms  6.28GB/s 
+1 MB, 16 lines, nginx Layer 7          10841/s  99%   1.89ms  10.10GB/s 
+1 MB, 16 lines, haproxy Layer 7         6369/s  99%   2.85ms  5.93GB/s 
+1 MB, 16 lines, usher Layer 4           7417/s  99%   2.82ms  6.91GB/s 
+1 MB, 16 lines, nginx Layer 4           5507/s  99%  14.09ms  5.13GB/s 
+1 MB, 16 lines, haproxy Layer 4         4266/s  99%   4.62ms  3.98GB/s 

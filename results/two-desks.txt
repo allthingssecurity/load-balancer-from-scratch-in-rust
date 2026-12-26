@@ -1,0 +1,17 @@
+Three rented Linux machines of the same kind in one place (8, 4 and 8 processors, Ubuntu 26.04), 26 December 2026.
+Two desks (usher) on two machines, 20 visitors, 12 seconds; the first desk goes down after 4.5 seconds. scripts: code/lab/names.sh, two.py
+
+300 slips from the first desk: 300 lead to the same server at the second
+{'a': 98, 'b': 97, 'c': 105}
+== first desk stopped, visitors know one
+both desks are there   3865 visits, 0 without an answer, half within 1 ms, slowest 9 ms
+the first is gone      6900 visits, 6900 without an answer, half within 0 ms, slowest 3 ms
+== first desk stopped, visitors know both
+both desks are there   3880 visits, 0 without an answer, half within 1 ms, slowest 5 ms
+the first is gone      6780 visits, 0 without an answer, half within 1 ms, slowest 3 ms
+== first desk silent, visitors know one
+both desks are there   3870 visits, 0 without an answer, half within 1 ms, slowest 5 ms
+the first is gone      140 visits, 140 without an answer, half within 1001 ms, slowest 1002 ms
+== first desk silent, visitors know both
+both desks are there   3880 visits, 0 without an answer, half within 1 ms, slowest 4 ms
+the first is gone      280 visits, 0 without an answer, half within 1001 ms, slowest 1002 ms

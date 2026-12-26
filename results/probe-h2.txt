@@ -1,0 +1,9 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.98s
+usher:7443 streams 1 file k: finished in 5.01s, 98545.20 req/s, 117.01MB/s requests: 492726 total, 492790 started, 492726 done, 492726 succeeded, 0 failed, 0 errored, 0 timeout status codes: 492726 2xx, 0 3xx, 0 4xx, 0 5xx 
+usher:7443 streams 1 file m: finished in 5.01s, 3383.80 req/s, 3.15GB/s requests: 16919 total, 16983 started, 16919 done, 16919 succeeded, 0 failed, 0 errored, 0 timeout status codes: 16921 2xx, 0 3xx, 0 4xx, 0 5xx 
+usher:7443 streams 32 file k: finished in 5.01s, 84322.60 req/s, 100.12MB/s requests: 421613 total, 423661 started, 421613 done, 421613 succeeded, 0 failed, 0 errored, 0 timeout status codes: 421613 2xx, 0 3xx, 0 4xx, 0 5xx 
+usher:7443 streams 32 file m: finished in 5.01s, 1364.00 req/s, 1.42GB/s requests: 6820 total, 8868 started, 6820 done, 6820 succeeded, 0 failed, 0 errored, 0 timeout status codes: 8787 2xx, 0 3xx, 0 4xx, 0 5xx 
+nginx:7643 streams 1 file k: finished in 5.01s, 107426.40 req/s, 118.84MB/s requests: 537132 total, 537196 started, 537132 done, 537132 succeeded, 0 failed, 0 errored, 0 timeout status codes: 537132 2xx, 0 3xx, 0 4xx, 0 5xx 
+nginx:7643 streams 1 file m: finished in 5.01s, 3221.60 req/s, 3.00GB/s requests: 16108 total, 16172 started, 16108 done, 16108 succeeded, 0 failed, 0 errored, 0 timeout status codes: 16109 2xx, 0 3xx, 0 4xx, 0 5xx 
+nginx:7643 streams 32 file k: finished in 5.01s, 73358.60 req/s, 81.15MB/s requests: 366793 total, 368841 started, 366793 done, 366793 succeeded, 0 failed, 0 errored, 0 timeout status codes: 366793 2xx, 0 3xx, 0 4xx, 0 5xx 
+nginx:7643 streams 32 file m: finished in 5.01s, 1120.80 req/s, 2.00GB/s requests: 28946 total, 30994 started, 28946 done, 5604 succeeded, 23342 failed, 23342 errored, 0 timeout status codes: 30623 2xx, 0 3xx, 0 4xx, 0 5xx 

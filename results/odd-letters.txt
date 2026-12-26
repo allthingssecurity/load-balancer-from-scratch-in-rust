@@ -1,0 +1,20 @@
+Seventeen letters to usher, nginx 1.28.3 and HAProxy 3.2.25. script: code/lab/same.py
+
+                          usher       nginx       haproxy     
+an ordinary letter        200         200         200         
+HEAD                      200         200         200         
+a page that isn't there   404         404         404         
+two letters at once       200 200     200 200     200 200     
+HTTP/1.0 without a host   200         200         200         
+no host                   400         400         400         
+two hosts                 400         400         400         
+a length and chunks       400         400         200         
+two different lengths     400         400         hangs up    
+the same length twice     400         400         200         
+a length of +5            400         400         400         
+a gap before the colon    400         400         400         
+a folded line             400         400         200         
+xchunked                  400         501         400         
+a zero byte               400         400         400         
+a very long field         431         400         431         
+nonsense                  400         400         400         

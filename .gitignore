@@ -1,0 +1,6 @@
+target/
+.DS_Store
+__pycache__/
+code/*.conf
+code/seal/
+code/*.log
