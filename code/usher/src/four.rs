@@ -1,14 +1,20 @@
 //! Layer 4: bytes come in, bytes go out, and nobody looks at them.
 use crate::desk::{Work, serve};
+use crate::dice::Dice;
 use crate::line::{Line, dial};
 use crate::poll::{Event, Poller};
+use crate::settings::Settings;
 use crate::slots::Slots;
+use crate::team::Seat;
 use std::io::Result;
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
 
 pub struct Pair {
     pub visitor: Line,
     pub doctor: Line,
+    /// Which doctor it is. When this goes, that one is less busy.
+    _seat: Seat,
 }
 
 #[derive(PartialEq, Debug)]
@@ -54,28 +60,30 @@ pub fn both(a: &mut Line, b: &mut Line) -> Result<Went> {
 struct Four<'a> {
     p: &'a Poller,
     pairs: Slots<Pair>,
-    doctor: SocketAddr,
+    s: Arc<Settings>,
+    dice: Dice,
 }
 
-pub fn run(door: &TcpListener, doctor: SocketAddr) -> Result<()> {
+pub fn run(door: &TcpListener, s: Arc<Settings>, n: u64) -> Result<()> {
     let p = Poller::new()?;
-    serve(
-        door,
-        &p,
-        Four {
-            p: &p,
-            pairs: Slots::new(),
-            doctor,
-        },
-    )
+    let four = Four {
+        p: &p,
+        pairs: Slots::new(),
+        s,
+        dice: Dice::new(n),
+    };
+    serve(door, &p, four)
 }
 
 impl Work for Four<'_> {
     fn come(&mut self, visitor: TcpStream, _: SocketAddr) -> Result<()> {
-        let doctor = dial(self.doctor)?;
+        let Some(seat) = self.s.team().choose(&mut self.dice) else {
+            return Ok(()); // nobody is there, and the visitor has to go
+        };
         let pair = Pair {
             visitor: Line::new(visitor),
-            doctor: Line::new(doctor),
+            doctor: Line::new(dial(seat.card().addr)?),
+            _seat: seat,
         };
         let n = self.pairs.put(pair);
         let pair = self.pairs.get(n).unwrap();

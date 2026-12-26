@@ -1,8 +1,10 @@
 //! The desk itself: it opens the door, listens to everybody at once and
 //! never waits for one of them.
 use crate::poll::{Event, Poller};
+use crate::settings::Settings;
 use std::io::{ErrorKind, Result};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -61,18 +63,21 @@ fn welcome(door: &TcpListener, work: &mut impl Work) {
     }
 }
 
-/// Opens the door and puts `desks` threads behind it.
-pub fn open(port: u16, doctor: SocketAddr, desks: usize) -> Result<SocketAddr> {
-    let door = TcpListener::bind(("127.0.0.1", port))?;
+/// Opens the door and puts some desks behind it, one thread each.
+pub fn open(settings: Settings) -> Result<(SocketAddr, Arc<Settings>)> {
+    let addr = SocketAddr::from((settings.host, settings.door));
+    let door = TcpListener::bind(addr)?;
     door.set_nonblocking(true)?;
-    for _ in 0..desks {
-        let door = door.try_clone()?;
+    let settings = Arc::new(settings);
+    for n in 0..settings.desks {
+        let (door, s) = (door.try_clone()?, settings.clone());
         thread::spawn(move || {
-            if let Err(e) = crate::four::run(&door, doctor) {
+            let end = crate::four::run(&door, s, n as u64);
+            if let Err(e) = end {
                 eprintln!("a desk had to close: {e}");
                 std::process::exit(1);
             }
         });
     }
-    door.local_addr()
+    Ok((door.local_addr()?, settings))
 }

@@ -2,6 +2,7 @@
 use std::io::{BufRead, BufReader, Result, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::thread;
 use std::time::Duration;
 
@@ -9,6 +10,8 @@ pub struct Doctor {
     pub addr: SocketAddr,
     name: String,
     millis: u64,
+    /// How many questions there have been.
+    pub seen: AtomicUsize,
 }
 
 impl Doctor {
@@ -19,6 +22,7 @@ impl Doctor {
             addr: door.local_addr()?,
             name: name.to_string(),
             millis,
+            seen: 0.into(),
         });
         let me = doctor.clone();
         thread::spawn(move || {
@@ -36,6 +40,7 @@ impl Doctor {
         let mut to = visitor;
         let mut line = String::new();
         while from.read_line(&mut line)? > 0 {
+            self.seen.fetch_add(1, Relaxed);
             thread::sleep(Duration::from_millis(self.millis));
             if let Some(n) = line.trim().strip_prefix("send ") {
                 // "send 5000000": that many bytes, for trying large things.

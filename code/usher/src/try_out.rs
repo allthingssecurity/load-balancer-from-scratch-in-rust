@@ -2,15 +2,18 @@
 //! one program, so that nobody needs five windows.
 use crate::desk;
 use crate::desk::{Work, serve};
+use crate::dice::Dice;
 use crate::doctor::Doctor;
 use crate::line::Line;
 use crate::pass;
 use crate::poll::{Event, Poller};
+use crate::settings::Settings;
 use crate::slots::Slots;
+use crate::team::{Card, Team, Way};
 use std::io::{BufRead, BufReader, Read, Result, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -144,7 +147,7 @@ pub fn crowd(n: usize, first: bool) -> Result<()> {
     let before = threads();
     let desk = match first {
         true => first_desk(doctor)?,
-        false => desk::open(0, doctor, 2)?,
+        false => desk::open(alone(doctor))?.0,
     };
     let mut lines = vec![];
     for _ in 0..n {
@@ -180,7 +183,7 @@ pub fn slow() -> Result<()> {
         }
         Ok(())
     });
-    let desk = desk::open(0, doctor, 1)?;
+    let (desk, _) = desk::open(alone(doctor))?;
     let mut line = TcpStream::connect(desk)?;
     let mut last = usize::MAX;
     while last != gone.load(Relaxed) {
@@ -201,6 +204,91 @@ pub fn slow() -> Result<()> {
     Ok(())
 }
 
+/// Settings for one doctor.
+fn alone(doctor: SocketAddr) -> Settings {
+    team_of(&[doctor], Way::Turns)
+}
+
+/// Settings with one team of these doctors.
+pub fn team_of(doctors: &[SocketAddr], way: Way) -> Settings {
+    let cards = doctors.iter().map(|a| Arc::new(Card::new(*a, 1))).collect();
+    Settings::new(vec![Arc::new(Team::new("main", way, cards))])
+}
+
+/// Chapter 4: in which order do doctors with these weights get visitors?
+pub fn turns(weights: &[usize]) {
+    let nowhere = SocketAddr::from(([127, 0, 0, 1], 1));
+    let cards = weights.iter().map(|w| Arc::new(Card::new(nowhere, *w)));
+    let team = Arc::new(Team::new("paper", Way::Turns, cards.collect()));
+    let mut dice = Dice::new(1);
+    let mut order = String::new();
+    for _ in 0..2 * weights.iter().sum::<usize>() {
+        let seat = team.choose(&mut dice).unwrap();
+        order += &format!("{} ", (b'a' + seat.who as u8) as char);
+    }
+    println!("{}", order.trim_end());
+}
+
+/// Chapter 4: as many visitors as doctors, and nobody ever leaves.
+pub fn choices() {
+    println!("doctors   one throw   the better of two   the best of all");
+    for n in [10, 100, 1_000, 10_000, 100_000] {
+        let mut dice = Dice::new(1);
+        let mut longest = |throws: usize| {
+            let mut queue = vec![0; n];
+            for _ in 0..n {
+                let all = (0..throws).map(|_| dice.below(n));
+                let who = all.min_by_key(|i| queue[*i]).unwrap();
+                queue[who] += 1;
+            }
+            *queue.iter().max().unwrap()
+        };
+        println!(
+            "{n:>7}   {:>9}   {:>17}   {:>15}",
+            longest(1),
+            longest(2),
+            1
+        );
+    }
+}
+
+/// Chapter 4: two quick doctors and a slow one. How do 600 visits spread?
+pub fn share(way: &str) -> Result<()> {
+    let doctors = [
+        Doctor::start(0, "a", 5)?,
+        Doctor::start(0, "b", 5)?,
+        Doctor::start(0, "c", 50)?,
+    ];
+    let mut text = format!("team main {way}\n");
+    for d in &doctors {
+        text += &format!("doctor {}\n", d.addr);
+    }
+    let settings = Settings::read(&text).map_err(std::io::Error::other)?;
+    let (desk, _) = desk::open(settings)?;
+    let start = Instant::now();
+    let times = Mutex::new(vec![]);
+    thread::scope(|s| {
+        for _ in 0..12 {
+            s.spawn(|| {
+                for _ in 0..50 {
+                    let start = Instant::now();
+                    visit(desk, &["hello"]).unwrap();
+                    times.lock().unwrap().push(start.elapsed().as_millis());
+                }
+            });
+        }
+    });
+    let mut times = times.into_inner().unwrap();
+    times.sort();
+    let seen = doctors.each_ref().map(|d| d.seen.load(Relaxed));
+    println!("{way}: a {}, b {}, c {}", seen[0], seen[1], seen[2]);
+    println!("all 600 done after {} ms", start.elapsed().as_millis());
+    let half = times[times.len() / 2];
+    let slowest = times[times.len() * 99 / 100];
+    println!("half took at most {half} ms, 99 of 100 at most {slowest} ms");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,8 +304,35 @@ mod tests {
     #[test]
     fn the_loop_passes_everything_on() {
         let doctor = Doctor::start(0, "a", 0).unwrap();
-        let desk = desk::open(0, doctor.addr, 2).unwrap();
+        let team = team_of(&[doctor.addr], Way::Turns);
+        let desk = desk::open(team).unwrap().0;
         assert_eq!(visit(desk, &["one", "two"]).unwrap(), ["a: one", "a: two"]);
         assert_eq!(large(desk, 30_000_000).unwrap(), 30_000_000);
+    }
+
+    #[test]
+    fn weights_are_kept_and_spread() {
+        let nowhere = SocketAddr::from(([127, 0, 0, 1], 1));
+        let cards = [3, 1, 1].map(|w| Arc::new(Card::new(nowhere, w)));
+        let team = Arc::new(Team::new("t", Way::Turns, cards.to_vec()));
+        for _ in 0..50 {
+            team.choose(&mut Dice::new(1)).unwrap();
+        }
+        let seen = cards.map(|c| c.seen.load(Relaxed));
+        assert_eq!(seen, [30, 10, 10]);
+    }
+
+    #[test]
+    fn whoever_leaves_is_no_longer_counted() {
+        let doctor = Doctor::start(0, "a", 0).unwrap();
+        let settings = team_of(&[doctor.addr], Way::Least);
+        let card = settings.teams[0].cards[0].clone();
+        let (desk, _) = desk::open(settings).unwrap();
+        for _ in 0..20 {
+            visit(desk, &["hello"]).unwrap();
+        }
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(card.seen.load(Relaxed), 20);
+        assert_eq!(card.busy.load(Relaxed), 0);
     }
 }

@@ -7,7 +7,9 @@ mod line;
 mod pass;
 mod poll;
 mod queue;
+mod settings;
 mod slots;
+mod team;
 mod try_out;
 
 fn main() {
@@ -47,6 +49,23 @@ fn run(words: &[&str]) -> std::io::Result<()> {
         ["crowd", n] => try_out::crowd(port(n)? as usize, false)?,
         ["crowd", n, "threads"] => try_out::crowd(port(n)? as usize, true)?,
         ["slow"] => try_out::slow()?,
+        ["run", file] => {
+            let text = std::fs::read_to_string(file)?;
+            let settings = settings::Settings::read(&text).map_err(bad)?;
+            let (addr, settings) = desk::open(settings)?;
+            println!("the desk is open at {addr}");
+            for team in &settings.teams {
+                println!("team {}: {} doctors", team.name, team.cards.len());
+            }
+            stay(settings);
+        }
+        ["turns", weights @ ..] => {
+            let all: Result<Vec<usize>, _> =
+                weights.iter().map(|w| w.parse()).collect();
+            try_out::turns(&all.map_err(|e| bad(e.to_string()))?);
+        }
+        ["choices"] => try_out::choices(),
+        ["share", way] => try_out::share(way)?,
         _ => println!("usher {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
