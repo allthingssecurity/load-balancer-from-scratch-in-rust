@@ -4,6 +4,7 @@ use crate::http::{self, Body};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Result, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::Condvar;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -19,6 +20,9 @@ pub struct Doctor {
     gone: AtomicBool,
     /// How many lines have been opened to here.
     pub lines: AtomicUsize,
+    /// How many can be treated at once, and how many are treated now.
+    hands: usize,
+    busy: (Mutex<usize>, Condvar),
     /// The lines that are open now, so that we can drop them all at once.
     open: Mutex<HashMap<usize, TcpStream>>,
 }
@@ -26,6 +30,16 @@ pub struct Doctor {
 impl Doctor {
     /// Port 0 means: any port that is free.
     pub fn start(port: u16, name: &str, millis: u64) -> Result<Arc<Doctor>> {
+        Doctor::with_hands(port, name, millis, usize::MAX)
+    }
+
+    /// Only so many visitors at once. The others wait inside.
+    pub fn with_hands(
+        port: u16,
+        name: &str,
+        millis: u64,
+        hands: usize,
+    ) -> Result<Arc<Doctor>> {
         let door = TcpListener::bind(("127.0.0.1", port))?;
         let doctor = Arc::new(Doctor {
             addr: door.local_addr()?,
@@ -34,6 +48,8 @@ impl Doctor {
             seen: 0.into(),
             gone: false.into(),
             lines: 0.into(),
+            hands,
+            busy: Default::default(),
             open: Mutex::default(),
         });
         let me = doctor.clone();
@@ -136,7 +152,12 @@ impl Doctor {
                 return Ok(true);
             }
         }
+        let (busy, free) = &self.busy;
+        let all_busy = |n: &mut usize| *n >= self.hands;
+        *free.wait_while(busy.lock().unwrap(), all_busy).unwrap() += 1;
         thread::sleep(Duration::from_millis(self.millis));
+        *busy.lock().unwrap() -= 1;
+        free.notify_one();
         let path = head.first.split(' ').nth(1).unwrap_or("");
         let text = match path.strip_prefix("/send/") {
             Some(n) => "x".repeat(n.parse().unwrap_or(0)),

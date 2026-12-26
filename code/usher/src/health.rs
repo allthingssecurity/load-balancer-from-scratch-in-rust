@@ -1,16 +1,17 @@
 //! Knocks at every door once a second.
-use crate::settings::Settings;
+use crate::settings::Board;
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-pub fn start(s: Arc<Settings>) {
-    if s.careless {
-        return;
-    }
+pub fn start(board: Arc<Board>) {
     thread::spawn(move || {
         loop {
+            let s = board.now();
+            if s.careless {
+                return;
+            }
             for team in &s.teams {
                 for card in &team.cards {
                     // Each knock on a thread of its own, so that one who

@@ -1,6 +1,7 @@
 //! The desk itself: it opens the door, listens to everybody at once and
 //! never waits for one of them.
 use crate::poll::{Event, Poller};
+use crate::settings::Board;
 use crate::settings::Settings;
 use std::io::{ErrorKind, Result};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -15,6 +16,8 @@ pub trait Work {
     fn come(&mut self, visitor: TcpStream, from: SocketAddr) -> Result<()>;
     /// Something happened. True: I'm not finished, call me again soon.
     fn hear(&mut self, e: Event) -> bool;
+    /// Called about four times a second, for everything with a clock.
+    fn tick(&mut self);
 }
 
 pub fn serve(
@@ -24,6 +27,7 @@ pub fn serve(
 ) -> Result<()> {
     p.watch_door(door, DOOR)?;
     let (mut events, mut again) = (vec![], vec![]);
+    let mut last = std::time::Instant::now();
     loop {
         // If somebody isn't finished yet, we only look and don't wait.
         p.wait(&mut events, if again.is_empty() { 250 } else { 0 })?;
@@ -40,6 +44,10 @@ pub fn serve(
             } else if work.hear(*e) {
                 again.push(e.token);
             }
+        }
+        if last.elapsed() > Duration::from_millis(250) {
+            last = std::time::Instant::now();
+            work.tick();
         }
     }
 }
@@ -64,20 +72,21 @@ fn welcome(door: &TcpListener, work: &mut impl Work) {
 }
 
 /// Opens the door and puts some desks behind it, one thread each.
-pub fn open(settings: Settings) -> Result<(SocketAddr, Arc<Settings>)> {
+pub fn open(settings: Settings) -> Result<(SocketAddr, Arc<Board>)> {
     let addr = SocketAddr::from((settings.host, settings.door));
     let door = TcpListener::bind(addr)?;
     door.set_nonblocking(true)?;
-    let settings = Arc::new(settings);
-    crate::health::start(settings.clone());
-    for n in 0..settings.desks {
-        let (door, s) = (door.try_clone()?, settings.clone());
+    let (desks, layer) = (settings.desks, settings.layer);
+    let board = Arc::new(Board::new(settings));
+    crate::health::start(board.clone());
+    for n in 0..desks {
+        let (door, b) = (door.try_clone()?, board.clone());
         thread::spawn(move || {
             use crate::settings::Layer;
-            let end = match s.layer {
-                Layer::Four => crate::four::run(&door, s, n as u64),
-                Layer::Seven => crate::seven::run(&door, s, n as u64),
-                Layer::Out => crate::out::run(&door, s),
+            let end = match layer {
+                Layer::Four => crate::four::run(&door, b, n as u64),
+                Layer::Seven => crate::seven::run(&door, b, n as u64),
+                Layer::Out => crate::out::run(&door, b),
             };
             if let Err(e) = end {
                 eprintln!("a desk had to close: {e}");
@@ -85,5 +94,5 @@ pub fn open(settings: Settings) -> Result<(SocketAddr, Arc<Settings>)> {
             }
         });
     }
-    Ok((door.local_addr()?, settings))
+    Ok((door.local_addr()?, board))
 }

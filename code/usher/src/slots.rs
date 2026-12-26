@@ -46,4 +46,10 @@ impl<T> Slots<T> {
     pub fn forget(&mut self, n: usize) {
         self.free.push(n);
     }
+
+    pub fn numbers(&self) -> Vec<usize> {
+        (0..self.list.len())
+            .filter(|n| self.list[*n].is_some())
+            .collect()
+    }
 }

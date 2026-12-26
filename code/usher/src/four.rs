@@ -3,12 +3,14 @@ use crate::desk::{Work, serve};
 use crate::dice::Dice;
 use crate::line::{Line, dial};
 use crate::poll::{Event, Poller};
+use crate::settings::Board;
 use crate::settings::Settings;
 use crate::slots::Slots;
 use crate::team::Seat;
 use std::io::Result;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
+use std::time::Instant;
 
 pub struct Pair {
     pub visitor: Line,
@@ -18,6 +20,7 @@ pub struct Pair {
     key: u64,
     /// Somebody has answered at the other end.
     pub reached: bool,
+    pub last: Instant,
 }
 
 #[derive(PartialEq, Debug)]
@@ -65,17 +68,23 @@ struct Four<'a> {
     pairs: Slots<Pair>,
     s: Arc<Settings>,
     dice: Dice,
+    board: Arc<Board>,
 }
 
-pub fn run(door: &TcpListener, s: Arc<Settings>, n: u64) -> Result<()> {
+pub fn run(door: &TcpListener, board: Arc<Board>, n: u64) -> Result<()> {
     let p = Poller::new()?;
-    let four = Four {
-        p: &p,
-        pairs: Slots::new(),
-        s,
-        dice: Dice::new(n),
-    };
-    serve(door, &p, four)
+    let (s, dice) = (board.now(), Dice::new(n));
+    serve(
+        door,
+        &p,
+        Four {
+            p: &p,
+            pairs: Slots::new(),
+            s,
+            dice,
+            board,
+        },
+    )
 }
 
 impl Four<'_> {
@@ -104,6 +113,7 @@ impl Four<'_> {
         let output = std::mem::take(&mut pair.doctor.output);
         pair.doctor = Line::new(sock);
         pair.doctor.output = output;
+        pair.last = Instant::now();
         pair.seat = Some(next);
         true
     }
@@ -123,6 +133,7 @@ impl Work for Four<'_> {
             seat: Some(seat),
             key,
             reached: false,
+            last: Instant::now(),
         };
         let n = self.pairs.put(pair);
         let pair = self.pairs.get(n).unwrap();
@@ -172,12 +183,29 @@ impl Work for Four<'_> {
                 return false;
             }
         }
+        pair.last = Instant::now();
         match both(&mut pair.visitor, &mut pair.doctor) {
             Ok(Went::Wait) => false,
             Ok(Went::More) => true,
             Ok(Went::Over) | Err(_) => {
                 self.pairs.take(n);
                 false
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        self.s = self.board.now();
+        for n in self.pairs.numbers() {
+            let pair = self.pairs.get(n).unwrap();
+            let quiet = pair.last.elapsed();
+            let over = if pair.reached {
+                quiet > self.s.idle
+            } else {
+                quiet > self.s.dial && !self.another(n)
+            };
+            if over {
+                self.pairs.take(n);
             }
         }
     }

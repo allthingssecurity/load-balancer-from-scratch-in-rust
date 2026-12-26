@@ -97,6 +97,8 @@ impl Work for Echo<'_> {
         }
         false
     }
+
+    fn tick(&mut self) {}
 }
 
 pub fn echo() -> Result<SocketAddr> {
@@ -269,7 +271,7 @@ pub fn share(way: &str) -> Result<()> {
     for d in &doctors {
         text += &format!("doctor {}\n", d.addr);
     }
-    let settings = Settings::read(&text).map_err(std::io::Error::other)?;
+    let settings = Settings::read(&text, &[]).map_err(std::io::Error::other)?;
     let (desk, _) = desk::open(settings)?;
     let start = Instant::now();
     let times = Mutex::new(vec![]);
@@ -389,7 +391,7 @@ fn settings(text: &str, doctors: &[Arc<Doctor>]) -> Result<Settings> {
         let name = format!("doctor {}", (b'a' + n as u8) as char);
         text = text.replace(&name, &format!("doctor {}", d.addr));
     }
-    Settings::read(&text).map_err(std::io::Error::other)
+    Settings::read(&text, &[]).map_err(std::io::Error::other)
 }
 
 fn doctors(names: &str, millis: u64) -> Result<Vec<Arc<Doctor>>> {
@@ -606,6 +608,98 @@ pub fn ports() -> Result<()> {
     Ok(())
 }
 
+/// Chapter 10: twice as many letters as the doctors can manage, from
+/// visitors who wait for half a second and then go.
+pub fn rush(what: &str) -> Result<()> {
+    let one = |name| Doctor::with_hands(0, name, 20, 4);
+    let doctors = [one("a")?, one("b")?];
+    let text = match what {
+        "open" => "layer seven\nteam main least\ndoctor a\ndoctor b",
+        _ => {
+            "layer seven\nwait queue 0.2\nteam main least
+             doctor a most 4\ndoctor b most 4"
+        }
+    };
+    let (desk, _) = desk::open(settings(text, &doctors)?)?;
+    let count = Mutex::new(BTreeMap::<&str, usize>::new());
+    thread::scope(|s| {
+        for _ in 0..1_600 {
+            s.spawn(|| {
+                let mut line = TcpStream::connect(desk).unwrap();
+                let patience = Some(Duration::from_millis(500));
+                line.set_read_timeout(patience).unwrap();
+                line.write_all(letter("/", "x").as_bytes()).unwrap();
+                let mut answer = String::new();
+                let what = match line.read_to_string(&mut answer) {
+                    Ok(_) if answer.contains("200 OK") => "helped",
+                    Ok(_) => "told at once: not today",
+                    Err(_) => "gave up and went",
+                };
+                *count.lock().unwrap().entry(what).or_default() += 1;
+            });
+            thread::sleep(Duration::from_micros(1_250));
+        }
+    });
+    for (what, n) in count.into_inner().unwrap() {
+        println!("{n:>5} {what}");
+    }
+    let treated: usize = doctors.iter().map(|d| d.seen.load(Relaxed)).sum();
+    println!("{treated:>5} letters have reached the doctors");
+    Ok(())
+}
+
+/// Chapter 10: new settings while everybody is working.
+pub fn change() -> Result<()> {
+    let doctors = doctors("abc", 1)?;
+    let list = |all: &[usize]| {
+        let line = |n: &usize| format!("doctor {}\n", doctors[*n].addr);
+        let all: String = all.iter().map(line).collect();
+        format!("layer seven\nteam main turns\n{all}")
+    };
+    let first = Settings::read(&list(&[0, 1]), &[]);
+    let (desk, board) = desk::open(first.map_err(std::io::Error::other)?)?;
+    // One visitor reads something large, slowly, during the whole time.
+    let mut large = TcpStream::connect(desk)?;
+    large.write_all(letter("/send/20000000", "x").as_bytes())?;
+    let mut got = large.read(&mut [0; 100])?;
+    let failed = AtomicUsize::new(0);
+    let round = |name: &str| {
+        let before = doctors.iter().map(|d| d.seen.load(Relaxed));
+        let before: Vec<usize> = before.collect();
+        thread::scope(|s| {
+            for _ in 0..10 {
+                s.spawn(|| {
+                    for _ in 0..60 {
+                        thread::sleep(Duration::from_millis(8));
+                        let answer = post(desk, &letter("/", "x"));
+                        let good = answer.is_ok_and(|a| a.contains("200 OK"));
+                        failed.fetch_add(!good as usize, Relaxed);
+                    }
+                });
+            }
+            if name == "a and c" {
+                board.change(&list(&[0, 2])).unwrap();
+            }
+        });
+        let now = doctors.iter().zip(before);
+        let new: Vec<usize> =
+            now.map(|(d, b)| d.seen.load(Relaxed) - b).collect();
+        println!("{name:<9} a {}, b {}, c {}", new[0], new[1], new[2]);
+    };
+    round("a and b");
+    round("a and c");
+    thread::sleep(Duration::from_millis(600));
+    round("and then");
+    println!("letters without an answer: {}", failed.load(Relaxed));
+    got += large.read_to_end(&mut vec![])?;
+    println!("the large one is complete: {}", got > 20_000_000);
+    match board.change("team main turns\ndoctor nobody") {
+        Ok(()) => println!("that should not have worked"),
+        Err(e) => println!("a mistake in the file: {e}"),
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,7 +769,7 @@ mod tests {
         let b = Doctor::start(0, "b", 0).unwrap();
         let (a, b) = (a.addr, b.addr);
         let text = format!("team t least\ndoctor {a}\ndoctor {b} resting\n");
-        let settings = Settings::read(&text).unwrap();
+        let settings = Settings::read(&text, &[]).unwrap();
         let (desk, _) = desk::open(settings).unwrap();
         for _ in 0..10 {
             assert_eq!(visit(desk, &["hello"]).unwrap(), ["a: hello"]);
@@ -840,5 +934,50 @@ mod tests {
             let addr = SocketAddr::new(inside.parse().unwrap(), 443);
             assert!(!crate::out::is_outside(&addr));
         }
+    }
+
+    #[test]
+    fn whoever_writes_too_slowly_or_too_often_is_stopped() {
+        let desk = seven("wait head 0.5", &doctors("a", 0).unwrap());
+        let mut line = TcpStream::connect(desk).unwrap();
+        line.write_all(b"GET / HT").unwrap();
+        line.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        assert_eq!(line.read(&mut [0; 10]).unwrap(), 0);
+        let desk = seven("rate 1 burst 3", &doctors("a", 0).unwrap());
+        let answers = (0..6).map(|_| post(desk, &letter("/", "x")).unwrap());
+        assert_eq!(answers.filter(|a| a.contains("200 OK")).count(), 3);
+    }
+
+    #[test]
+    fn whoever_waits_is_helped_or_told() {
+        let doctor = Doctor::with_hands(0, "a", 100, 1).unwrap();
+        let text = "layer seven\nwait queue 0.35\nteam t least
+            doctor a most 1";
+        let desk = desk::open(settings(text, &[doctor]).unwrap()).unwrap().0;
+        let answers = thread::scope(|s| {
+            let ask = || post(desk, &letter("/", "x")).unwrap();
+            let all: Vec<_> = (0..12).map(|_| s.spawn(ask)).collect();
+            let all = all.into_iter().map(|t| t.join().unwrap());
+            all.collect::<Vec<_>>()
+        });
+        let count = |what| answers.iter().filter(|a| a.contains(what)).count();
+        assert!(count("200 OK") >= 2 && count("503 Service") >= 2);
+        assert_eq!(count("200 OK") + count("503 Service"), 12);
+    }
+
+    #[test]
+    fn new_settings_disturb_nobody() {
+        let all = doctors("ab", 0).unwrap();
+        let text = |n: usize| {
+            format!("layer seven\nteam t turns\ndoctor {}", all[n].addr)
+        };
+        let first = Settings::read(&text(0), &[]).unwrap();
+        let (desk, board) = desk::open(first).unwrap();
+        assert!(post(desk, &letter("/", "x")).unwrap().contains("a: GET"));
+        assert!(board.change("team t turns\nnonsense").is_err());
+        assert!(post(desk, &letter("/", "x")).unwrap().contains("a: GET"));
+        board.change(&text(1)).unwrap();
+        thread::sleep(Duration::from_millis(700));
+        assert!(post(desk, &letter("/", "x")).unwrap().contains("b: GET"));
     }
 }

@@ -5,14 +5,16 @@ use crate::four::Went;
 use crate::http::{self, Body, Head};
 use crate::line::{Line, dial};
 use crate::poll::{Event, Poller};
+use crate::settings::Board;
 use crate::settings::Settings;
 use crate::slots::Slots;
 use crate::team::{Seat, Team, hash};
 use crate::two::{self, Talk, Todo};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Error, Result};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// One visitor's line, and the letter we are busy with.
 pub struct Visit {
@@ -29,6 +31,10 @@ pub struct Visit {
     /// own, and knows to whom it belongs.
     talk: Option<Box<Talk>>,
     parent: Option<(usize, u32)>,
+    /// Since when we have been waiting for whatever comes next.
+    since: Instant,
+    /// The time when a letter came for which nobody is free yet.
+    queued: Option<Instant>,
 }
 
 /// Whose fault is it that we can't go on?
@@ -39,6 +45,10 @@ enum Fault {
 
 /// A letter on its way there, and the answer on its way back.
 struct Letter {
+    /// The first line, for our book, and when it came.
+    first: String,
+    came: Instant,
+    code: String,
     /// The head as we send it, in case we have to send it twice.
     head: Vec<u8>,
     team: Option<Arc<Team>>,
@@ -66,11 +76,20 @@ struct Seven<'a> {
     /// The drawer with open lines to doctors that nobody is using.
     drawer: HashMap<SocketAddr, Vec<Line>>,
     dice: Dice,
+    board: Arc<Board>,
+    /// Those who are waiting until somebody is free.
+    queue: VecDeque<usize>,
+    log: Vec<u8>,
+    /// What the clock said when we last looked. Once for each event.
+    now: Instant,
 }
 
 impl Letter {
     fn none() -> Letter {
         Letter {
+            first: String::new(),
+            came: Instant::now(),
+            code: String::new(),
             head: vec![],
             team: None,
             key: 0,
@@ -100,6 +119,8 @@ impl Visit {
             greeting: false,
             talk: None,
             parent: None,
+            since: Instant::now(),
+            queued: None,
         }
     }
 }
@@ -116,6 +137,8 @@ impl Seven<'_> {
             .as_bytes(),
         );
         v.last = true;
+        v.letter.code = why[..3].to_string();
+        self.write_down(v, "-");
     }
 
     /// An open line from the drawer, if there is a good one, or a new one.
@@ -216,6 +239,12 @@ impl Seven<'_> {
             }
         };
         v.visitor.input.take(head.len);
+        v.letter.first = head.first.clone();
+        v.letter.came = self.now;
+        if !self.within_rate(v) {
+            self.refuse(v, "429 Too Many Requests");
+            return true;
+        }
         if let Err(why) = self.address(v, &head) {
             self.refuse(v, why);
             return true;
@@ -224,7 +253,8 @@ impl Seven<'_> {
         let sent = self.send(v, n, None, &bytes, false);
         v.letter.head = bytes;
         if !sent {
-            self.refuse(v, "503 Service Unavailable");
+            v.queued = Some(self.now);
+            self.queue.push_back(n);
         }
         true
     }
@@ -281,6 +311,9 @@ impl Seven<'_> {
         ];
         v.last = version != "HTTP/1.1" || head.says("connection", "close");
         v.letter = Letter {
+            first: head.first.clone(),
+            came: self.now,
+            code: String::new(),
             head: head.write(&extra),
             team: Some(self.s.teams[rule.map_or(0, |r| r.team)].clone()),
             key,
@@ -330,6 +363,7 @@ impl Seven<'_> {
             let note = format!("{name}={:x}; Path=/; HttpOnly", v.letter.key);
             extra.push(("Set-Cookie", note));
         }
+        v.letter.code = code.to_string();
         v.letter.answered = body == Body::None;
         v.letter.answer = Some(body);
         v.visitor.output.put(&head.write(&extra));
@@ -392,17 +426,29 @@ impl Seven<'_> {
         // Whatever still comes of a letter that is already answered, we
         // couldn't tell from the next one.
         v.last |= !v.letter.asked;
+        v.since = self.now;
+        self.write_down(v, &addr.to_string());
     }
 
     /// Does for one visitor whatever can be done now.
     fn step(&mut self, v: &mut Visit, n: usize) -> Result<Went> {
+        if v.queued.is_some() {
+            return Ok(Went::Wait);
+        }
         for _ in 0..16 {
+            let nothing = v.doctor.is_none() && v.visitor.input.is_empty();
             let mut moved = v.visitor.fill()?;
+            if moved && nothing {
+                v.since = self.now; // a new letter begins
+            }
             if v.doctor.is_none() && !v.last {
                 if self.open_letter(v, n) {
                     moved = true;
                 } else if v.visitor.ended {
                     return Ok(Went::Over);
+                }
+                if v.queued.is_some() {
+                    return Ok(Went::Wait);
                 }
             }
             if let Some((seat, mut line)) = v.doctor.take() {
@@ -415,6 +461,9 @@ impl Seven<'_> {
                         self.trouble(v, n);
                         moved = true;
                     }
+                }
+                if moved {
+                    v.since = self.now;
                 }
             }
             moved |= v.visitor.flush()?;
@@ -477,7 +526,9 @@ impl Seven<'_> {
         if v.talk.is_none() && v.parent.is_none() && v.doctor.is_none() {
             // Without a seal nobody has told us beforehand that it will be
             // HTTP/2. But it always begins with the same words.
-            v.visitor.fill()?;
+            if v.visitor.input.is_empty() && v.visitor.fill()? {
+                v.since = self.now;
+            }
             if v.visitor.input.rest().starts_with(b"PRI * HTTP/2.0") {
                 v.talk = Some(Box::new(Talk::new()));
             }
@@ -537,6 +588,9 @@ impl Seven<'_> {
             }
             moved |= v.visitor.flush()?;
             talk.again = moved;
+            if moved {
+                v.since = self.now;
+            }
             let done = talk.over && talk.streams.is_empty();
             if v.visitor.ended || done && v.visitor.output.is_empty() {
                 return Ok(Went::Over);
@@ -587,6 +641,97 @@ impl Seven<'_> {
             }
         }
     }
+
+    /// Whoever has been waiting longest is next, as soon as somebody is
+    /// free. Whoever has waited too long is told so.
+    fn next_in_queue(&mut self) {
+        while let Some(n) = self.queue.pop_front() {
+            let Some(mut v) = self.visits.lift(n) else {
+                continue;
+            };
+            let Some(since) = v.queued else {
+                self.visits.put_back(n, v);
+                continue; // this is somebody else by now
+            };
+            let bytes = v.letter.head.clone();
+            let sent = self.send(&mut v, n, None, &bytes, false);
+            if !sent && since.elapsed() < self.s.queue {
+                self.visits.put_back(n, v);
+                return self.queue.push_front(n);
+            }
+            if !sent {
+                self.refuse(&mut v, "503 Service Unavailable");
+            }
+            v.queued = None;
+            v.since = self.now;
+            let of = v.parent;
+            self.visits.put_back(n, v);
+            let (n, only) = of.map_or((n, None), |(p, id)| (p, Some(id)));
+            self.drive(n, only);
+        }
+    }
+
+    fn within_rate(&self, v: &Visit) -> bool {
+        self.s.rate.is_none_or(|(a_second, burst)| {
+            self.board.buckets.pour(v.from.ip(), a_second, burst)
+        })
+    }
+
+    /// One line in our book for each letter.
+    fn write_down(&mut self, v: &Visit, doctor: &str) {
+        if self.s.log.is_some() {
+            let (from, letter) = (v.from.ip(), &v.letter);
+            let (first, code) = (&letter.first, &letter.code);
+            let millis = letter.came.elapsed().as_millis();
+            let line = format!("{from} {first:?} {code} {doctor} {millis}ms\n");
+            self.log.extend(line.into_bytes());
+        }
+    }
+
+    /// Has this visit been standing still for too long?
+    fn look_at_clock(&mut self, n: usize) {
+        let Some(mut v) = self.visits.lift(n) else {
+            return;
+        };
+        let quiet = v.since.elapsed();
+        let busy = v.talk.as_ref().is_some_and(|t| !t.streams.is_empty());
+        let mut over = false;
+        if busy || v.queued.is_some() {
+            // Each of these has a clock of its own.
+        } else if let Some((_, line)) = &v.doctor {
+            if !line.sent && quiet > self.s.dial {
+                self.trouble(&mut v, n);
+            } else if quiet > self.s.idle && v.letter.answer.is_none() {
+                v.doctor = None;
+                self.refuse(&mut v, "504 Gateway Timeout");
+            } else {
+                over = quiet > self.s.idle;
+            }
+        } else if v.greeting || !v.visitor.input.is_empty() {
+            over = quiet > self.s.head;
+        } else {
+            over = quiet > self.s.idle;
+        }
+        let changed = v.last || v.letter.tries > 0;
+        let parent = v.parent;
+        if over && parent.is_none() {
+            for stream in v.talk.iter().flat_map(|t| t.streams.values()) {
+                self.visits.take(stream.visit);
+            }
+            return self.visits.forget(n);
+        }
+        if over {
+            v.visitor.ended = true;
+            v.last = true;
+            v.doctor = None;
+            v.visitor.output = Default::default();
+        }
+        self.visits.put_back(n, v);
+        if over || changed {
+            let (n, only) = parent.map_or((n, None), |(p, id)| (p, Some(id)));
+            self.drive(n, only);
+        }
+    }
 }
 
 impl Work for Seven<'_> {
@@ -615,22 +760,46 @@ impl Work for Seven<'_> {
             line.can_write |= e.write;
         }
         let (n, only) = v.parent.map_or((n, None), |(p, id)| (p, Some(id)));
-        self.drive(n, only)
+        self.now = Instant::now();
+        let more = self.drive(n, only);
+        self.next_in_queue();
+        more
+    }
+
+    fn tick(&mut self) {
+        self.s = self.board.now();
+        self.now = Instant::now();
+        self.next_in_queue();
+        for n in self.visits.numbers() {
+            self.look_at_clock(n);
+        }
+        self.board.buckets.tidy();
+        if let Some(file) = &self.s.log
+            && !self.log.is_empty()
+        {
+            use std::io::Write;
+            let mut open = std::fs::OpenOptions::new();
+            let file = open.create(true).append(true).open(file);
+            match file.and_then(|mut f| f.write_all(&self.log)) {
+                Ok(()) => self.log.clear(),
+                Err(e) => eprintln!("we can't write in the book: {e}"),
+            }
+        }
     }
 }
 
-pub fn run(door: &TcpListener, s: Arc<Settings>, n: u64) -> Result<()> {
+pub fn run(door: &TcpListener, board: Arc<Board>, n: u64) -> Result<()> {
     let p = Poller::new()?;
-    let (visits, drawer) = (Slots::new(), HashMap::new());
-    serve(
-        door,
-        &p,
-        Seven {
-            p: &p,
-            s,
-            visits,
-            drawer,
-            dice: Dice::new(n),
-        },
-    )
+    let seven = Seven {
+        p: &p,
+        s: board.now(),
+        visits: Slots::new(),
+        drawer: HashMap::new(),
+        dice: Dice::new(n),
+        board,
+        queue: VecDeque::new(),
+        log: vec![],
+        now: Instant::now(),
+    };
+    serve(door, &p, seven)
 }

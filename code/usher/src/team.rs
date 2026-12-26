@@ -19,6 +19,8 @@ pub struct Card {
     pub well: AtomicBool,
     pub resting: bool,
     back_since: Mutex<Option<Instant>>,
+    /// Not more than this many at once. 0: no limit.
+    pub most: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -73,7 +75,16 @@ impl Card {
             well: true.into(),
             resting: false,
             back_since: None.into(),
+            most: 0,
         }
+    }
+
+    /// The same doctor in new settings: what we have learnt stays.
+    pub fn go_on(mut self, old: &Card) -> Card {
+        self.busy = old.busy.clone();
+        self.seen = old.seen.clone();
+        self.well = old.well.load(Relaxed).into();
+        self
     }
 
     pub fn set_well(&self, well: bool) {
@@ -109,6 +120,9 @@ impl Team {
     fn share(&self, who: usize) -> usize {
         let card = &self.cards[who];
         if card.resting || !card.well.load(Relaxed) {
+            return 0;
+        }
+        if card.most > 0 && card.busy.load(Relaxed) >= card.most {
             return 0;
         }
         let full = card.weight * 100;

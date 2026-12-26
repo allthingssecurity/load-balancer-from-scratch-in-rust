@@ -4,6 +4,7 @@ use crate::four::{Went, both};
 use crate::http;
 use crate::line::{Line, dial};
 use crate::poll::{Event, Poller};
+use crate::settings::Board;
 use crate::settings::Settings;
 use crate::slots::Slots;
 use std::collections::HashMap;
@@ -13,6 +14,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 
 /// How many calls each of those inside has open now.
 pub type Calls = Mutex<HashMap<IpAddr, usize>>;
@@ -43,6 +45,7 @@ struct Call {
     through: bool,
     /// We have said no, and only wait until that has been heard.
     refused: bool,
+    last: Instant,
 }
 
 struct Found {
@@ -60,6 +63,7 @@ struct Out<'a> {
     /// in here, and ring the bell.
     found: (Sender<Found>, Receiver<Found>),
     bell: (UnixStream, UnixStream),
+    board: Arc<Board>,
 }
 
 const BELL: usize = usize::MAX - 1;
@@ -232,6 +236,7 @@ impl Work for Out<'_> {
             outside: None,
             through: false,
             refused: false,
+            last: Instant::now(),
         });
         let call = self.calls.get(place).unwrap();
         self.p.watch(call.visitor.sock.as_ref().unwrap(), place * 2)
@@ -252,6 +257,7 @@ impl Work for Out<'_> {
         };
         line.can_read |= e.read;
         line.can_write |= e.write;
+        call.last = Instant::now();
         match self.step(&mut call, place) {
             Ok(Went::Over) | Err(_) => {
                 self.calls.forget(place);
@@ -263,9 +269,24 @@ impl Work for Out<'_> {
             }
         }
     }
+
+    fn tick(&mut self) {
+        self.s = self.board.now();
+        for place in self.calls.numbers() {
+            let call = self.calls.get(place).unwrap();
+            let most = if call.through {
+                self.s.idle
+            } else {
+                self.s.head
+            };
+            if call.last.elapsed() > most {
+                self.calls.take(place);
+            }
+        }
+    }
 }
 
-pub fn run(door: &TcpListener, s: Arc<Settings>) -> Result<()> {
+pub fn run(door: &TcpListener, board: Arc<Board>) -> Result<()> {
     let p = Poller::new()?;
     let bell = UnixStream::pair()?;
     bell.0.set_nonblocking(true)?;
@@ -273,7 +294,8 @@ pub fn run(door: &TcpListener, s: Arc<Settings>) -> Result<()> {
     p.watch(&bell.1, BELL)?;
     let out = Out {
         p: &p,
-        s,
+        s: board.now(),
+        board,
         calls: Slots::new(),
         count: 0,
         found: channel(),

@@ -6,6 +6,7 @@ mod four;
 mod health;
 mod hpack;
 mod http;
+mod limit;
 mod line;
 mod out;
 mod pass;
@@ -59,13 +60,9 @@ fn run(words: &[&str]) -> std::io::Result<()> {
         ["slow"] => try_out::slow()?,
         ["run", file] => {
             let text = std::fs::read_to_string(file)?;
-            let settings = settings::Settings::read(&text).map_err(bad)?;
-            let (addr, settings) = desk::open(settings)?;
-            println!("the desk is open at {addr}");
-            for team in &settings.teams {
-                println!("team {}: {} doctors", team.name, team.cards.len());
-            }
-            stay(settings);
+            let settings = settings::Settings::read(&text, &[]).map_err(bad)?;
+            let (_, board) = desk::open(settings)?;
+            settings::look_again(file, &board);
         }
         ["turns", weights @ ..] => {
             let all: Result<Vec<usize>, _> =
@@ -83,6 +80,8 @@ fn run(words: &[&str]) -> std::io::Result<()> {
         ["streams"] => try_out::streams()?,
         ["calls"] => try_out::calls()?,
         ["ports"] => try_out::ports()?,
+        ["rush", what] => try_out::rush(what)?,
+        ["change"] => try_out::change()?,
         _ => println!("usher {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
