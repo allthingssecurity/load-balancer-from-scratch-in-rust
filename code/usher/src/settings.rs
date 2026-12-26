@@ -49,6 +49,7 @@ impl Settings {
                         "least" => Way::Least,
                         "two" => Way::Two,
                         "chance" => Way::Chance,
+                        "same" => Way::Same,
                         _ => return Err(wrong()),
                     };
                     teams.push((name.to_string(), way, vec![]));

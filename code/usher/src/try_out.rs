@@ -228,7 +228,7 @@ pub fn turns(weights: &[usize]) {
     let mut dice = Dice::new(1);
     let mut order = String::new();
     for _ in 0..2 * weights.iter().sum::<usize>() {
-        let seat = team.choose(&mut dice, None).unwrap();
+        let seat = team.choose(&mut dice, None, 0).unwrap();
         order += &format!("{} ", (b'a' + seat.who as u8) as char);
     }
     println!("{}", order.trim_end());
@@ -335,6 +335,37 @@ pub fn ill(careless: bool) -> Result<()> {
     Ok(())
 }
 
+/// Chapter 6: ten doctors, and the fourth one leaves. How many of the
+/// visitors of the other nine have to go to somebody new?
+pub fn moved() {
+    use crate::dice::mix;
+    use crate::team::table;
+    let names: Vec<String> = (1..=10).map(|n| format!("doctor {n}")).collect();
+    let mut less = names.clone();
+    less.remove(3);
+    let (before, after) = (table(&names), table(&less));
+    let (mut plain, mut better, mut others) = (0, 0, 0);
+    for visitor in 0..100_000u64 {
+        let key = mix(visitor);
+        let place = |t: &[u16]| t[key as usize % t.len()] as usize;
+        if names[key as usize % 10] != names[3] {
+            let new = &less[key as usize % 9];
+            plain += (new != &names[key as usize % 10]) as u32;
+        }
+        if place(&before) != 3 {
+            others += 1;
+            better += (names[place(&before)] != less[place(&after)]) as u32;
+        }
+    }
+    let part = |n: u32| n as f64 * 100.0 / others as f64;
+    println!("the remainder:  {:.1} of 100 have to move", part(plain));
+    println!("the table:      {:.1} of 100 have to move", part(better));
+    let mut each = [0; 10];
+    before.iter().for_each(|who| each[*who as usize] += 1);
+    let (few, many) = (each.iter().min().unwrap(), each.iter().max().unwrap());
+    println!("places for each doctor: between {few} and {many}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,7 +393,7 @@ mod tests {
         let cards = [3, 1, 1].map(|w| Arc::new(Card::new(nowhere, w)));
         let team = Arc::new(Team::new("t", Way::Turns, cards.to_vec()));
         for _ in 0..50 {
-            team.choose(&mut Dice::new(1), None).unwrap();
+            team.choose(&mut Dice::new(1), None, 0).unwrap();
         }
         let seen = cards.map(|c| c.seen.load(Relaxed));
         assert_eq!(seen, [30, 10, 10]);
@@ -409,5 +440,23 @@ mod tests {
         for _ in 0..10 {
             assert_eq!(visit(desk, &["hello"]).unwrap(), ["a: hello"]);
         }
+    }
+
+    #[test]
+    fn the_same_visitor_comes_to_the_same_doctor() {
+        let doctors: Vec<_> = ["a", "b", "c"]
+            .map(|name| Doctor::start(0, name, 0).unwrap())
+            .into();
+        let all: Vec<_> = doctors.iter().map(|d| d.addr).collect();
+        let (desk, _) = desk::open(team_of(&all, Way::Same)).unwrap();
+        let first = visit(desk, &["hello"]).unwrap();
+        for _ in 0..10 {
+            assert_eq!(visit(desk, &["hello"]).unwrap(), first);
+        }
+        let who = (first[0].as_bytes()[0] - b'a') as usize;
+        doctors[who].fall_ill();
+        let second = visit(desk, &["hello"]).unwrap();
+        assert_ne!(second, first);
+        assert_eq!(visit(desk, &["hello"]).unwrap(), second);
     }
 }

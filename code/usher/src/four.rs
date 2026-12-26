@@ -15,6 +15,7 @@ pub struct Pair {
     pub doctor: Line,
     /// Which doctor it is. When this goes, that one is less busy.
     pub seat: Option<Seat>,
+    key: u64,
     /// Somebody has answered at the other end.
     pub reached: bool,
 }
@@ -91,7 +92,8 @@ impl Four<'_> {
             return false;
         }
         seat.no_answer();
-        let next = self.s.team().choose(&mut self.dice, Some(seat.who));
+        let team = self.s.team();
+        let next = team.choose(&mut self.dice, Some(seat.who), pair.key);
         let Some(next) = next else { return false };
         let Ok(sock) = dial(next.card().addr) else {
             return false;
@@ -108,14 +110,17 @@ impl Four<'_> {
 }
 
 impl Work for Four<'_> {
-    fn come(&mut self, visitor: TcpStream, _: SocketAddr) -> Result<()> {
-        let Some(seat) = self.s.team().choose(&mut self.dice, None) else {
+    fn come(&mut self, visitor: TcpStream, from: SocketAddr) -> Result<()> {
+        let key = crate::team::hash(from.ip().to_string().as_bytes());
+        let team = self.s.team();
+        let Some(seat) = team.choose(&mut self.dice, None, key) else {
             return Ok(()); // nobody is there, and the visitor has to go
         };
         let pair = Pair {
             visitor: Line::new(visitor),
             doctor: Line::new(dial(seat.card().addr)?),
             seat: Some(seat),
+            key,
             reached: false,
         };
         let n = self.pairs.put(pair);

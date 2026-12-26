@@ -1,5 +1,6 @@
 //! The doctors behind the desk, and the question who gets the next visitor.
 use crate::dice::Dice;
+use crate::dice::mix;
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -26,6 +27,7 @@ pub enum Way {
     Least,
     Two,
     Chance,
+    Same,
 }
 
 pub struct Team {
@@ -35,6 +37,7 @@ pub struct Team {
     /// So many seconds somebody who comes back is spared.
     pub gentle: f64,
     points: Mutex<Vec<i64>>,
+    table: Vec<u16>,
 }
 
 /// A place at a doctor's. When it is dropped, that one is less busy.
@@ -85,12 +88,20 @@ impl Card {
 impl Team {
     pub fn new(name: &str, way: Way, cards: Vec<Arc<Card>>) -> Team {
         let points = vec![0; cards.len()].into();
+        let names: Vec<_> = cards.iter().map(|c| c.addr.to_string()).collect();
+        let table = if way == Way::Same {
+            table(&names)
+        } else {
+            vec![]
+        };
+        let name = name.to_string();
         Team {
-            name: name.to_string(),
+            name,
             way,
             cards,
             gentle: 0.0,
             points,
+            table,
         }
     }
 
@@ -119,11 +130,15 @@ impl Team {
         self: &Arc<Team>,
         dice: &mut Dice,
         not: Option<usize>,
+        key: u64,
     ) -> Option<Seat> {
         let n = self.cards.len();
         let share = |i| if Some(i) == not { 0 } else { self.share(i) };
         let shares: Vec<usize> = (0..n).map(share).collect();
-        let who = self.pick(&shares, dice)?;
+        let who = match self.way {
+            Way::Same => self.same(&shares, key)?,
+            _ => self.pick(&shares, dice)?,
+        };
         self.cards[who].busy.fetch_add(1, Relaxed);
         self.cards[who].seen.fetch_add(1, Relaxed);
         Some(Seat {
@@ -149,7 +164,7 @@ impl Team {
                 Some(best)
             }
             Way::Two => Some(self.less_busy(any(), any(), shares)),
-            Way::Chance => Some(any()),
+            Way::Chance | Way::Same => Some(any()),
         }
     }
 
@@ -175,4 +190,50 @@ impl Team {
         points[next] -= shares.iter().sum::<usize>() as i64;
         Some(next)
     }
+
+    /// Always the same one for the same key, as long as they are there.
+    fn same(&self, shares: &[usize], mut key: u64) -> Option<usize> {
+        for _ in 0..64 {
+            let who = self.table[key as usize % self.table.len()] as usize;
+            if shares[who] > 0 {
+                return Some(who);
+            }
+            key = mix(key); // each visitor has a second choice of their own
+        }
+        shares.iter().position(|s| *s > 0)
+    }
+}
+
+/// Makes a large number out of any bytes.
+pub fn hash(bytes: &[u8]) -> u64 {
+    mix(bytes.iter().fold(0xcbf29ce484222325, |h, b| {
+        (h ^ *b as u64).wrapping_mul(0x100000001b3)
+    }))
+}
+
+/// How many places the table has. It must be a prime number.
+pub const PLACES: usize = 65_537;
+
+/// The doctors take turns, and each time each of them takes the next free
+/// place on their own list of favourites.
+pub fn table(names: &[String]) -> Vec<u16> {
+    let mut table = vec![u16::MAX; PLACES];
+    let mut lists: Vec<(usize, usize)> = names
+        .iter()
+        .map(|name| {
+            let h = hash(name.as_bytes());
+            let first = h as usize % PLACES;
+            let step = mix(h) as usize % (PLACES - 1) + 1;
+            (first, step)
+        })
+        .collect();
+    for n in 0..if names.is_empty() { 0 } else { PLACES } {
+        let who = n % names.len();
+        let (at, step) = &mut lists[who];
+        while table[*at] != u16::MAX {
+            *at = (*at + *step) % PLACES;
+        }
+        table[*at] = who as u16;
+    }
+    table
 }

@@ -69,6 +69,7 @@ fn run(words: &[&str]) -> std::io::Result<()> {
         ["share", way] => try_out::share(way)?,
         ["ill"] => try_out::ill(false)?,
         ["ill", "careless"] => try_out::ill(true)?,
+        ["moved"] => try_out::moved(),
         _ => println!("usher {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
